@@ -18,14 +18,17 @@ function entryToRow(entry) {
     entry.group || '',
     entry.side || '',
     entry.city || '',
-    entry.note || ''
+    entry.note || '',
+    Boolean(entry.archived),
+    entry.updated_at || ''
   ];
 }
 
 function rowToEntry(row) {
   const [
     id, timestamp, guest_name, amount, currency, mode, envelope_no,
-    status, notes_breakdown, collected_by, event, group, side, city, note
+    status, notes_breakdown, collected_by, event, group, side, city, note,
+    archived, updated_at
   ] = row;
 
   return {
@@ -45,6 +48,8 @@ function rowToEntry(row) {
     side: side || '',
     city: city || '',
     note: note || '',
+    archived: String(archived ?? '').toUpperCase() === 'TRUE',
+    updated_at: updated_at || '',
     sync_status: 'synced'
   };
 }
@@ -134,7 +139,7 @@ export async function createWeddingSpreadsheet(accessToken, config) {
     body: JSON.stringify({
       valueInputOption: 'USER_ENTERED',
       data: [
-        { range: 'Ledger!A1:O1', values: [LEDGER_HEADERS] },
+        { range: 'Ledger!A1:Q1', values: [LEDGER_HEADERS] },
         { range: '_Config!A1:B16', values: configToRows(config) }
       ]
     })
@@ -192,7 +197,7 @@ export function openGooglePicker(accessToken) {
  * Reads both Ledger and _Config tabs from Google Sheets.
  */
 export async function fetchLedgerAndConfig(accessToken, spreadsheetId) {
-  const ranges = ['Ledger!A2:O', '_Config!A2:B']
+  const ranges = ['Ledger!A2:Q', '_Config!A2:B']
     .map((r) => `ranges=${encodeURIComponent(r)}`)
     .join('&');
 
@@ -219,7 +224,7 @@ export async function fetchLedgerAndConfig(accessToken, spreadsheetId) {
  */
 export async function appendLedgerRow(accessToken, spreadsheetId, entry) {
   const res = await fetch(
-    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A:O:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A:Q:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     {
       method: 'POST',
       headers: {
@@ -256,7 +261,7 @@ export async function updateLedgerRowById(accessToken, spreadsheetId, entry) {
 
   const sheetRowNumber = rowIndex + 1; // 1-indexed
   const updateRes = await fetch(
-    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A${sheetRowNumber}:O${sheetRowNumber}?valueInputOption=USER_ENTERED`,
+    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A${sheetRowNumber}:Q${sheetRowNumber}?valueInputOption=USER_ENTERED`,
     {
       method: 'PUT',
       headers: {
@@ -270,6 +275,27 @@ export async function updateLedgerRowById(accessToken, spreadsheetId, entry) {
     throw new Error(`Row update failed (${updateRes.status})`);
   }
   return updateRes.json();
+}
+
+/**
+ * Makes sure the Ledger header row includes the newer columns (archived, updated_at).
+ * Older sheets were created with 15 headers; this upgrades them in place.
+ */
+export async function ensureLedgerHeaders(accessToken, spreadsheetId) {
+  const res = await fetch(
+    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A1:Q1?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ values: [LEDGER_HEADERS] })
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Header update failed (${res.status})`);
+  }
 }
 
 export async function writeConfigTab(accessToken, spreadsheetId, config) {

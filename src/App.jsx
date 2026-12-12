@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Settings, Mic, MicOff, ArrowRight, Home, ListChecks, BarChart3,
   FileSpreadsheet, Plus, Search, Download, RefreshCw, Cloud, CloudOff,
-  CheckCircle2, ExternalLink, FolderOpen, AlertTriangle, Undo2, Delete
+  CheckCircle2, ExternalLink, FolderOpen, AlertTriangle, Undo2, Delete,
+  Pencil, ArchiveRestore
 } from 'lucide-react';
 import {
   CURRENCY_PRESETS,
@@ -22,7 +23,7 @@ import {
   getAllEntries,
   addEntryOfflineFirst,
   updateEntryOfflineFirst,
-  deleteEntryOfflineFirst,
+  discardEntryOfflineFirst,
   getPendingQueueCount,
   requestPersistentStorage,
   upsertSyncedEntries,
@@ -35,12 +36,13 @@ import {
   openGooglePicker,
   fetchLedgerAndConfig
 } from './services/googleSheets.js';
-import { processSyncQueue, exportEntriesToCSV } from './services/syncEngine.js';
+import { processSyncQueue, exportEntriesToCSV, isSyncInProgress } from './services/syncEngine.js';
 import SettingsDrawer from './components/SettingsDrawer.jsx';
 import EnvelopeClearSheet from './components/EnvelopeClearSheet.jsx';
 import BanknoteTile from './components/BanknoteTile.jsx';
 import Preloader from './components/Preloader.jsx';
 import OnboardingFlow from './components/OnboardingFlow.jsx';
+import EntryEditSheet from './components/EntryEditSheet.jsx';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('collect'); // collect | ledger | summary | sheet
@@ -75,6 +77,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState('All');
   const [clearingEntry, setClearingEntry] = useState(null);
+  const [editingEntry, setEditingEntry] = useState(null);
   const [summaryCollector, setSummaryCollector] = useState('All');
   const [sheetPreviewTab, setSheetPreviewTab] = useState('Ledger');
 
@@ -127,10 +130,28 @@ export default function App() {
     };
   }, []);
 
-  const showToast = (message, undoEntryId = null) => {
+  // onUndo: optional async callback shown as an "Undo" button on the toast
+  const showToast = (message, onUndo = null) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ message, undoEntryId });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
+    setToast({ message, onUndo });
+    toastTimerRef.current = setTimeout(() => setToast(null), onUndo ? 6000 : 4000);
+  };
+
+  // Archived entries stay on the device + Sheet but drop out of every working view and total
+  const activeEntries = useMemo(() => entries.filter((e) => !e.archived), [entries]);
+  const archivedEntries = useMemo(() => entries.filter((e) => e.archived), [entries]);
+
+  // Leave the Archived filter once nothing is archived (e.g. after restoring the last one)
+  useEffect(() => {
+    if (ledgerFilter === 'Archived' && archivedEntries.length === 0) setLedgerFilter('All');
+  }, [ledgerFilter, archivedEntries.length]);
+
+  const refreshAfterWrite = async () => {
+    setEntries(await getAllEntries());
+    setPendingQueue(await getPendingQueueCount());
+    const res = await processSyncQueue();
+    setPendingQueue(res.remaining);
+    if (res.synced > 0) setEntries(await getAllEntries());
   };
 
   // Next auto-incrementing envelope number scoped to device prefix
@@ -160,19 +181,19 @@ export default function App() {
   const nameSuggestions = useMemo(() => {
     const q = guestName.trim().toLowerCase();
     if (q.length < 2) return [];
-    const unique = Array.from(new Set(entries.map((e) => e.guest_name)));
+    const unique = Array.from(new Set(activeEntries.map((e) => e.guest_name)));
     return unique.filter((n) => n.toLowerCase().includes(q) && n.toLowerCase() !== q).slice(0, 4);
-  }, [guestName, entries]);
+  }, [guestName, activeEntries]);
 
   // Duplicate warning within last 2 minutes
   const recentDuplicate = useMemo(() => {
     const q = guestName.trim().toLowerCase();
     if (q.length < 3) return null;
     const twoMinAgo = Date.now() - 2 * 60 * 1000;
-    return entries.find(
+    return activeEntries.find(
       (e) => e.guest_name.toLowerCase() === q && new Date(e.timestamp).getTime() > twoMinAgo
     );
-  }, [guestName, entries]);
+  }, [guestName, activeEntries]);
 
   const tapQuickChip = (chipVal) => {
     setShowCustomInput(false);
@@ -289,7 +310,9 @@ export default function App() {
       group: selectedGroup,
       side: selectedSide,
       city: finalCity,
-      note: note.trim()
+      note: note.trim(),
+      archived: false,
+      updated_at: ''
     };
 
     await addEntryOfflineFirst(entry);
@@ -301,7 +324,7 @@ export default function App() {
       isEnvelope
         ? `Saved Envelope ${entry.envelope_no} — ${entry.guest_name}`
         : `Saved ${entry.guest_name} — ${formatCurrency(entry.amount, entry.currency)}`,
-      entry.id
+      () => handleUndoSave(entry.id)
     );
 
     // Trigger background sync if online & connected
@@ -310,11 +333,64 @@ export default function App() {
     if (res.synced > 0) setEntries(await getAllEntries());
   };
 
-  const handleUndo = async (entryId) => {
-    await deleteEntryOfflineFirst(entryId);
-    setEntries(await getAllEntries());
-    setPendingQueue(await getPendingQueueCount());
+  // Undo of a brand-new save: hard-delete if it never reached the Sheet, otherwise archive it
+  // (previously a synced entry was deleted locally but its row stayed in the Sheet).
+  const handleUndoSave = async (entryId) => {
     setToast(null);
+    const outcome = await discardEntryOfflineFirst(entryId, { allowHardDelete: !isSyncInProgress() });
+    await refreshAfterWrite();
+    if (outcome === 'archived') showToast('Already synced — moved to Archived instead.');
+  };
+
+  const handleSaveEdit = async (original, form) => {
+    const currency = original.currency || config.currency;
+    const newAmount = form.amount === '' ? null : Number(form.amount);
+    const isEnvelope = form.mode === 'Envelope';
+    const amountChanged = newAmount !== (original.amount ?? null);
+
+    let notesMap = original.notes_map || {};
+    if (!newAmount) notesMap = {};
+    else if (amountChanged || Object.keys(notesMap).length === 0) {
+      notesMap = breakdownAmountToNotes(newAmount, currency);
+    }
+
+    const updated = {
+      ...original,
+      guest_name: form.guest_name.trim(),
+      mode: form.mode,
+      amount: newAmount,
+      envelope_no: isEnvelope ? form.envelope_no.trim() : '',
+      status: isEnvelope && !newAmount ? 'Pending' : 'Collected',
+      notes_map: notesMap,
+      notes_breakdown: serializeNotesBreakdown(notesMap),
+      event: form.event,
+      group: form.group,
+      side: form.side,
+      city: form.city.trim(),
+      note: form.note.trim(),
+      updated_at: new Date().toISOString()
+    };
+
+    await updateEntryOfflineFirst(updated);
+    setEditingEntry(null);
+    showToast(`Updated ${updated.guest_name}`, async () => {
+      setToast(null);
+      await updateEntryOfflineFirst({ ...original, updated_at: new Date().toISOString() });
+      await refreshAfterWrite();
+    });
+    await refreshAfterWrite();
+  };
+
+  const handleToggleArchive = async (entry) => {
+    const archiving = !entry.archived;
+    await updateEntryOfflineFirst({ ...entry, archived: archiving, updated_at: new Date().toISOString() });
+    setEditingEntry(null);
+    showToast(archiving ? `Archived ${entry.guest_name}` : `Restored ${entry.guest_name}`, async () => {
+      setToast(null);
+      await updateEntryOfflineFirst({ ...entry, updated_at: new Date().toISOString() });
+      await refreshAfterWrite();
+    });
+    await refreshAfterWrite();
   };
 
   const handleClearEnvelope = async (entry, clearedAmount) => {
@@ -324,14 +400,15 @@ export default function App() {
       amount: clearedAmount,
       status: 'Collected',
       notes_breakdown: serializeNotesBreakdown(breakdownObj),
-      notes_map: breakdownObj
+      notes_map: breakdownObj,
+      updated_at: new Date().toISOString()
     };
     await updateEntryOfflineFirst(updated);
     const freshEntries = await getAllEntries();
     setEntries(freshEntries);
     setPendingQueue(await getPendingQueueCount());
 
-    const nextPending = freshEntries.find((e) => e.status === 'Pending' && e.id !== entry.id);
+    const nextPending = freshEntries.find((e) => e.status === 'Pending' && !e.archived && e.id !== entry.id);
     setClearingEntry(nextPending || null);
     showToast(`Cleared ${entry.envelope_no} — ${formatCurrency(clearedAmount, updated.currency)}`);
 
@@ -467,33 +544,32 @@ export default function App() {
   };
 
   // Derived metrics
-  const pendingEnvelopes = useMemo(() => entries.filter((e) => e.status === 'Pending'), [entries]);
+  const pendingEnvelopes = useMemo(() => activeEntries.filter((e) => e.status === 'Pending'), [activeEntries]);
   const collectors = useMemo(
-    () => Array.from(new Set(entries.map((e) => e.collected_by).filter(Boolean))),
-    [entries]
+    () => Array.from(new Set(activeEntries.map((e) => e.collected_by).filter(Boolean))),
+    [activeEntries]
   );
 
   const filteredLedger = useMemo(() => {
-    return entries.filter((e) => {
+    const base = ledgerFilter === 'Archived' ? archivedEntries : activeEntries;
+    const special = ['All', 'Pending', 'Archived'];
+    return base.filter((e) => {
       if (ledgerFilter === 'Pending' && e.status !== 'Pending') return false;
-      if (ledgerFilter !== 'All' && ledgerFilter !== 'Pending' && e.event !== ledgerFilter) return false;
+      if (!special.includes(ledgerFilter) && e.event !== ledgerFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        return (
-          e.guest_name.toLowerCase().includes(q) ||
-          (e.envelope_no || '').toLowerCase().includes(q) ||
-          (e.city || '').toLowerCase().includes(q)
-        );
+        return [e.guest_name, e.envelope_no, e.city, e.note, e.group]
+          .some((v) => (v || '').toLowerCase().includes(q));
       }
       return true;
     });
-  }, [entries, ledgerFilter, searchQuery]);
+  }, [activeEntries, archivedEntries, ledgerFilter, searchQuery]);
 
   const summaryStats = useMemo(() => {
     const scoped =
       summaryCollector === 'All'
-        ? entries
-        : entries.filter((e) => e.collected_by === summaryCollector);
+        ? activeEntries
+        : activeEntries.filter((e) => e.collected_by === summaryCollector);
 
     let totalAmount = 0;
     let totalNotes = 0;
@@ -532,7 +608,7 @@ export default function App() {
       totalNotes,
       denomCounts
     };
-  }, [entries, summaryCollector, currencyPreset, config.currency]);
+  }, [activeEntries, summaryCollector, currencyPreset, config.currency]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F2D5BB] sm:py-6">
@@ -550,9 +626,9 @@ export default function App() {
         {toast && (
           <div className="fixed top-4 left-1/2 z-50 flex w-[92%] max-w-[390px] -translate-x-1/2 items-center justify-between rounded-2xl bg-[#111111] px-4 py-3 text-xs font-semibold text-white shadow-xl">
             <span className="truncate pr-2">{toast.message}</span>
-            {toast.undoEntryId && (
+            {toast.onUndo && (
               <button
-                onClick={() => handleUndo(toast.undoEntryId)}
+                onClick={toast.onUndo}
                 className="flex shrink-0 items-center gap-1 rounded-full bg-[#FF7A00] px-3 py-1 text-xs font-bold text-white"
               >
                 <Undo2 className="h-3 w-3" /> Undo
@@ -989,7 +1065,7 @@ export default function App() {
               </div>
 
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-                {['All', 'Pending', ...config.events].map((f) => (
+                {['All', 'Pending', ...config.events, ...(archivedEntries.length > 0 ? ['Archived'] : [])].map((f) => (
                   <button
                     key={f}
                     onClick={() => setLedgerFilter(f)}
@@ -999,29 +1075,44 @@ export default function App() {
                         : 'bg-[#F6F6F6] text-neutral-600'
                     }`}
                   >
-                    {f === 'Pending' ? `Pending Envelopes (${pendingEnvelopes.length})` : f}
+                    {f === 'Pending'
+                      ? `Pending Envelopes (${pendingEnvelopes.length})`
+                      : f === 'Archived'
+                      ? `Archived (${archivedEntries.length})`
+                      : f}
                   </button>
                 ))}
               </div>
 
               {filteredLedger.length === 0 ? (
                 <div className="rounded-[24px] bg-[#F6F6F6] p-8 text-center">
-                  <p className="text-sm font-bold text-neutral-500">No entries yet.</p>
-                  <p className="mt-1 text-xs text-neutral-400">
-                    Tap the + button below to log your first salami.
-                  </p>
+                  {activeEntries.length === 0 && ledgerFilter !== 'Archived' ? (
+                    <>
+                      <p className="text-sm font-bold text-neutral-500">No entries yet.</p>
+                      <p className="mt-1 text-xs text-neutral-400">
+                        Tap the + button below to log your first salami.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-sm font-bold text-neutral-500">Nothing matches this filter.</p>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5">
                   {filteredLedger.map((item) => {
-                    const isPending = item.status === 'Pending';
+                    const isPending = item.status === 'Pending' && !item.archived;
                     return (
                       <div
                         key={item.id}
-                        onClick={() => isPending && setClearingEntry(item)}
-                        className={`rounded-[22px] bg-[#F6F6F6] p-4 transition ${
-                          isPending ? 'cursor-pointer ring-2 ring-[#FF7A00]/40 active:scale-[0.99]' : ''
-                        }`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => (isPending ? setClearingEntry(item) : setEditingEntry(item))}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Enter') isPending ? setClearingEntry(item) : setEditingEntry(item);
+                        }}
+                        className={`cursor-pointer rounded-[22px] bg-[#F6F6F6] p-4 transition active:scale-[0.99] ${
+                          isPending ? 'ring-2 ring-[#FF7A00]/40' : ''
+                        } ${item.archived ? 'opacity-60' : ''}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
@@ -1036,12 +1127,21 @@ export default function App() {
                               {item.guest_name}
                             </h3>
                             <p className="mt-0.5 text-xs font-medium text-neutral-400">
-                              {[item.group, item.city, item.collected_by].filter(Boolean).join(' • ') ||
+                              {[
                                 new Date(item.timestamp).toLocaleTimeString([], {
                                   hour: '2-digit',
                                   minute: '2-digit'
-                                })}
+                                }),
+                                item.group,
+                                item.city,
+                                item.collected_by
+                              ]
+                                .filter(Boolean)
+                                .join(' • ')}
                             </p>
+                            {item.note && (
+                              <p className="mt-0.5 text-xs italic text-neutral-500">“{item.note}”</p>
+                            )}
                           </div>
 
                           <div className="text-right">
@@ -1057,6 +1157,23 @@ export default function App() {
                             >
                               {item.sync_status === 'synced' ? 'Synced' : 'Local'}
                             </span>
+                            <div className="mt-2 flex justify-end">
+                              <button
+                                type="button"
+                                aria-label={item.archived ? `Restore ${item.guest_name}` : `Edit ${item.guest_name}`}
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  item.archived ? handleToggleArchive(item) : setEditingEntry(item);
+                                }}
+                                className="flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-[#111111] shadow-sm active:scale-95"
+                              >
+                                {item.archived ? (
+                                  <><ArchiveRestore className="h-3 w-3" /> Restore</>
+                                ) : (
+                                  <><Pencil className="h-3 w-3" /> Edit</>
+                                )}
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1449,6 +1566,15 @@ export default function App() {
           quickChips={activeQuickChips}
           onClose={() => setClearingEntry(null)}
           onSaveAndNext={handleClearEnvelope}
+        />
+
+        <EntryEditSheet
+          entry={editingEntry}
+          config={config}
+          nextEnvelopeNo={nextEnvelopeNo}
+          onClose={() => setEditingEntry(null)}
+          onSave={handleSaveEdit}
+          onToggleArchive={handleToggleArchive}
         />
         </>
         )}

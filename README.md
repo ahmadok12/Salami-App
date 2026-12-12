@@ -6,7 +6,7 @@ An offline-first, minimal-typing Progressive Web App designed for Pakistani wedd
 - **Marquee-ready offline mode:** Saves 100% locally in `IndexedDB` first and syncs automatically to Google Sheets when signal returns.
 - **Cash & Sealed Envelope modes:** Log instant cash with additive banknote chips, or assign auto-incrementing serial numbers (e.g., `A-14`) to sealed *lifafay* and clear them rapidly after the event.
 - **End-of-night cash reconciliation:** Tracks physical note denominations (`Rs. 5,000` down to `Rs. 10`, plus `GBP`, `USD`, `AED`) per collector.
-- **2-Tab Google Sheet Schema:** `Ledger` (15 fixed columns) + `_Config` (dynamic wedding settings synced across all co-collectors).
+- **2-Tab Google Sheet Schema:** `Ledger` (17 fixed columns) + `_Config` (dynamic wedding settings synced across all co-collectors).
 
 ---
 
@@ -55,8 +55,10 @@ When you are ready to enable **Sign in with Google**, live Google Sheets sync, a
 
 SalamiBook creates a spreadsheet with two tabs:
 
-1. **`Ledger` (15 Fixed Columns):**
-   `id` | `timestamp` | `guest_name` | `amount` | `currency` | `mode` | `envelope_no` | `status` | `notes_breakdown` | `collected_by` | `event` | `group` | `side` | `city` | `note`
+1. **`Ledger` (17 Fixed Columns):**
+   `id` | `timestamp` | `guest_name` | `amount` | `currency` | `mode` | `envelope_no` | `status` | `notes_breakdown` | `collected_by` | `event` | `group` | `side` | `city` | `note` | `archived` | `updated_at`
+
+   Entries can be edited or archived from the Ledger tab. Archiving is a soft delete: the row stays in the Sheet with `archived = TRUE` and is left out of the app's totals and cash count (filter it out too if you total the `amount` column in Sheets). Sheets created by older versions get the two new headers added automatically on the next sync.
 2. **`_Config` (Key-Value Settings Synced Across Devices):**
    `schema_version`, `wedding_title`, `envelope_prefix`, `currency`, `honorifics`, `events`, `groups`, `sides`, `cities_adaptive`, `updated_at`.
 

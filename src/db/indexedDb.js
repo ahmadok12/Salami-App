@@ -139,6 +139,29 @@ export async function deleteEntryOfflineFirst(entryId) {
   }
 }
 
+/**
+ * Removes an entry the safe way.
+ * - Never reached the Sheet (APPEND still queued) and no sync is running → hard delete.
+ * - Already in the Sheet → archive instead, so the Sheet row is marked archived
+ *   rather than left behind as an orphan that comes back on the next "Join Shared Sheet".
+ * Returns 'deleted' or 'archived'.
+ */
+export async function discardEntryOfflineFirst(entryId, { allowHardDelete = true } = {}) {
+  const entry = await db.entries.get(entryId);
+  if (!entry) return 'deleted';
+  const pendingAppend = await db.syncQueue
+    .where('entryId')
+    .equals(entryId)
+    .and((item) => item.action === 'APPEND')
+    .count();
+  if (allowHardDelete && pendingAppend > 0) {
+    await deleteEntryOfflineFirst(entryId);
+    return 'deleted';
+  }
+  await updateEntryOfflineFirst({ ...entry, archived: true, updated_at: new Date().toISOString() });
+  return 'archived';
+}
+
 export async function getPendingQueueCount() {
   return db.syncQueue.count();
 }

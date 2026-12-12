@@ -15,7 +15,9 @@ export const LEDGER_HEADERS = [
   'group',
   'side',
   'city',
-  'note'
+  'note',
+  'archived',
+  'updated_at'
 ];
 
 export const CURRENCY_PRESETS = {

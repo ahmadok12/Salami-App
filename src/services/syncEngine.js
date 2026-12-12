@@ -1,9 +1,14 @@
 import { db, loadSheetMeta } from '../db/indexedDb.js';
 import { getAccessToken } from './googleAuth.js';
-import { appendLedgerRow, updateLedgerRowById, writeConfigTab } from './googleSheets.js';
+import { appendLedgerRow, updateLedgerRowById, writeConfigTab, ensureLedgerHeaders } from './googleSheets.js';
 import { LEDGER_HEADERS } from '../config/defaults.js';
 
 let isSyncing = false;
+const headersChecked = new Set();
+
+export function isSyncInProgress() {
+  return isSyncing;
+}
 
 /**
  * Drains the local IndexedDB syncQueue to Google Sheets sequentially.
@@ -23,6 +28,14 @@ export async function processSyncQueue() {
   let syncedCount = 0;
 
   try {
+    if (!headersChecked.has(sheetMeta.spreadsheetId)) {
+      try {
+        await ensureLedgerHeaders(token, sheetMeta.spreadsheetId);
+        headersChecked.add(sheetMeta.spreadsheetId);
+      } catch (err) {
+        console.warn('Could not upgrade Ledger headers:', err.message);
+      }
+    }
     const queue = await db.syncQueue.orderBy('queueId').toArray();
     for (const item of queue) {
       try {
@@ -69,14 +82,15 @@ export function exportEntriesToCSV(entries, weddingTitle = 'SalamiBook') {
       [
         e.id, e.timestamp, e.guest_name, e.amount ?? '', e.currency, e.mode,
         e.envelope_no, e.status, e.notes_breakdown, e.collected_by,
-        e.event, e.group, e.side, e.city, e.note
+        e.event, e.group, e.side, e.city, e.note,
+        e.archived ? 'TRUE' : 'FALSE', e.updated_at || ''
       ]
         .map(escapeCsv)
         .join(',')
     )
   ];
 
-  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
