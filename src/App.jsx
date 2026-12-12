@@ -3,7 +3,7 @@ import {
   Settings, Mic, MicOff, ArrowRight, Home, ListChecks, BarChart3,
   FileSpreadsheet, Plus, Search, Download, RefreshCw, Cloud, CloudOff,
   CheckCircle2, ExternalLink, FolderOpen, AlertTriangle, Undo2, Delete,
-  Pencil, ArchiveRestore, ChevronDown, MapPin, Gift
+  Pencil, ArchiveRestore, ChevronDown, MapPin, Gift, Share2, Printer, History, ChevronRight
 } from 'lucide-react';
 import {
   CURRENCY_PRESETS,
@@ -49,6 +49,8 @@ import OnboardingFlow from './components/OnboardingFlow.jsx';
 import EntryEditSheet from './components/EntryEditSheet.jsx';
 import SessionSheet from './components/SessionSheet.jsx';
 import GiftPicker, { giftLabel } from './components/GiftPicker.jsx';
+import PrintReport from './components/PrintReport.jsx';
+import { groupByGuest, describeEntry, buildSummaryText, normalizeGuestName } from './services/reports.js';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('collect'); // collect | ledger | summary | sheet
@@ -91,6 +93,8 @@ export default function App() {
   const [editingEntry, setEditingEntry] = useState(null);
   const [summaryCollector, setSummaryCollector] = useState('All');
   const [sheetPreviewTab, setSheetPreviewTab] = useState('Ledger');
+  const [ledgerView, setLedgerView] = useState('entries'); // entries | guests
+  const [expandedGuest, setExpandedGuest] = useState(null);
 
   // Toast with Undo
   const [toast, setToast] = useState(null);
@@ -269,6 +273,13 @@ export default function App() {
     return activeEntries.find(
       (e) => e.guest_name.toLowerCase() === q && new Date(e.timestamp).getTime() > twoMinAgo
     );
+  }, [guestName, activeEntries]);
+
+  // What this guest gave earlier (any session) — shown while collecting
+  const guestHistory = useMemo(() => {
+    const q = normalizeGuestName(guestName);
+    if (q.length < 3) return [];
+    return activeEntries.filter((e) => normalizeGuestName(e.guest_name) === q);
   }, [guestName, activeEntries]);
 
   const tapQuickChip = (chipVal) => {
@@ -665,6 +676,12 @@ export default function App() {
     [scopedEntries]
   );
 
+  const guestGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const groups = groupByGuest(scopedEntries, config.currency);
+    return q ? groups.filter((g) => g.name.toLowerCase().includes(q)) : groups;
+  }, [scopedEntries, searchQuery, config.currency]);
+
   // Leave the Archived filter once nothing is archived (e.g. after restoring the last one)
   useEffect(() => {
     if (ledgerFilter === 'Archived' && scopedArchived.length === 0) setLedgerFilter('All');
@@ -737,6 +754,31 @@ export default function App() {
       denomCounts
     };
   }, [scopedEntries, summaryCollector, currencyPreset, config.currency]);
+
+  const sessionLabel = activeSession ? `${activeSession} session` : 'All sessions';
+  const summaryEntries =
+    summaryCollector === 'All' ? scopedEntries : scopedEntries.filter((e) => e.collected_by === summaryCollector);
+
+  const summaryText = () =>
+    buildSummaryText({ config, sessionLabel, stats: summaryStats, collector: summaryCollector });
+
+  const shareOnWhatsApp = () => {
+    window.open(`https://wa.me/?text=${encodeURIComponent(summaryText())}`, '_blank', 'noopener');
+  };
+
+  const shareNative = async () => {
+    const text = summaryText();
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: config.wedding_title, text });
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      showToast('Summary copied — paste it anywhere.');
+    } catch (err) {
+      if (err?.name !== 'AbortError') showToast('Could not share — try WhatsApp or Print.');
+    }
+  };
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F2D5BB] sm:py-6">
@@ -1086,6 +1128,21 @@ export default function App() {
                     </span>
                   </div>
                 )}
+
+                {/* Guest history: what they gave before (other sessions too) */}
+                {!recentDuplicate && guestHistory.length > 0 && (
+                  <div className="flex items-start gap-2 rounded-2xl bg-[#4B006E]/[0.06] px-3.5 py-2.5 text-xs font-semibold text-[#4B006E]">
+                    <History className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>
+                      Gave before:{' '}
+                      {guestHistory
+                        .slice(0, 3)
+                        .map((e) => `${describeEntry(e)}${e.event ? ` (${e.event})` : ''}`)
+                        .join(' • ')}
+                      {guestHistory.length > 3 ? ` +${guestHistory.length - 3} more` : ''}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Optional Fields — Hidden by default; toggled in Wedding Settings */}
@@ -1226,6 +1283,24 @@ export default function App() {
           {/* ================= LEDGER TAB ================= */}
           {activeTab === 'ledger' && (
             <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-1.5 rounded-full bg-[#F6F6F6] p-1">
+                {[
+                  ['entries', 'Entries'],
+                  ['guests', 'By guest']
+                ].map(([v, label]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setLedgerView(v)}
+                    className={`rounded-full py-2 text-sm font-bold transition ${
+                      ledgerView === v ? 'bg-[#111111] text-white shadow-sm' : 'text-neutral-500'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
               <div className="relative">
                 <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
                 <input
@@ -1237,6 +1312,75 @@ export default function App() {
                 />
               </div>
 
+              {ledgerView === 'guests' ? (
+                <div className="space-y-2.5">
+                  {activeSession && (
+                    <p className="text-[11px] font-semibold text-neutral-400">
+                      Showing {activeSession} only — switch to All sessions for totals across every function.
+                    </p>
+                  )}
+                  {guestGroups.length === 0 && (
+                    <div className="rounded-[24px] bg-[#F6F6F6] p-8 text-center text-sm font-bold text-neutral-500">
+                      No guests yet.
+                    </div>
+                  )}
+                  {guestGroups.map((g) => {
+                    const open = expandedGuest === g.key;
+                    return (
+                      <div key={g.key} className="rounded-[22px] bg-[#F6F6F6] p-4">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedGuest(open ? null : g.key)}
+                          className="flex w-full items-start justify-between gap-2 text-left"
+                          aria-expanded={open}
+                        >
+                          <div className="min-w-0">
+                            <h3 className="truncate text-base font-extrabold text-[#111111]">{g.name}</h3>
+                            <p className="mt-0.5 text-xs font-medium text-neutral-400">
+                              {g.entries.length} {g.entries.length === 1 ? 'time' : 'times'}
+                              {g.sessions.length ? ` • ${g.sessions.join(', ')}` : ''}
+                              {g.pending ? ` • ${g.pending} sealed` : ''}
+                            </p>
+                            {g.gifts.length > 0 && (
+                              <p className="mt-1 text-xs font-semibold text-[#4B006E]">🎁 {g.gifts.join(', ')}</p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="text-base font-extrabold text-[#111111]">
+                              {g.total ? formatCurrency(g.total, config.currency) : '—'}
+                            </span>
+                            <ChevronRight className={`h-4 w-4 text-neutral-400 transition ${open ? 'rotate-90' : ''}`} />
+                          </div>
+                        </button>
+                        {open && (
+                          <div className="mt-3 space-y-1.5 border-t border-neutral-200 pt-3">
+                            {g.entries.map((e) => (
+                              <button
+                                key={e.id}
+                                type="button"
+                                onClick={() => (e.status === 'Pending' ? setClearingEntry(e) : setEditingEntry(e))}
+                                className="flex w-full items-center justify-between rounded-xl bg-white px-3 py-2 text-left text-xs"
+                              >
+                                <span className="font-semibold text-neutral-500">
+                                  {e.event || 'No session'} •{' '}
+                                  {new Date(e.timestamp).toLocaleString([], {
+                                    day: 'numeric',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })}
+                                </span>
+                                <span className="font-extrabold text-[#111111]">{describeEntry(e)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+              <>
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
                 {[
                   'All',
@@ -1366,6 +1510,8 @@ export default function App() {
                   })}
                 </div>
               )}
+              </>
+              )}
             </div>
           )}
 
@@ -1440,6 +1586,36 @@ export default function App() {
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* Share / print this session's summary */}
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={shareOnWhatsApp}
+                  className="flex flex-col items-center gap-1 rounded-2xl bg-[#25D366] py-3 text-[11px] font-extrabold text-white active:scale-95"
+                >
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.3-.4.7-1.4.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6a2.7 2.7 0 0 0 1.8-1.2 2.2 2.2 0 0 0 .1-1.2c0-.1-.2-.2-.5-.3Z" />
+                  </svg>
+                  WhatsApp
+                </button>
+                <button
+                  type="button"
+                  onClick={shareNative}
+                  className="flex flex-col items-center gap-1 rounded-2xl bg-[#F6F6F6] py-3 text-[11px] font-extrabold text-[#111111] active:scale-95"
+                >
+                  <Share2 className="h-5 w-5" />
+                  {typeof navigator !== 'undefined' && navigator.share ? 'Share' : 'Copy text'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex flex-col items-center gap-1 rounded-2xl bg-[#F6F6F6] py-3 text-[11px] font-extrabold text-[#111111] active:scale-95"
+                >
+                  <Printer className="h-5 w-5" />
+                  Print / PDF
+                </button>
               </div>
 
               {/* Cash by Note Denomination Card */}
@@ -1812,6 +1988,15 @@ export default function App() {
           quickChips={activeQuickChips}
           onClose={() => setClearingEntry(null)}
           onSaveAndNext={handleClearEnvelope}
+        />
+
+        <PrintReport
+          config={config}
+          sessionLabel={sessionLabel}
+          collector={summaryCollector}
+          stats={summaryStats}
+          entries={summaryEntries}
+          showSession={!activeSession}
         />
 
         <SessionSheet
