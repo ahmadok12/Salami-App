@@ -46,9 +46,104 @@
   animation: shimmerSlide 1.2s ease-in-out infinite;
 }
 
-/* ---------- Printable session report (Summary → Print / PDF) ---------- */
+/* ---------- Session report (used by Print and by Save PDF) ---------- */
 .print-report {
   display: none;
+}
+
+/* Off-screen copy rendered at A4 width (794px @96dpi) for the PDF capture */
+.pdf-capture {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 794px;
+  padding: 44px 48px;
+  background: #fff;
+}
+
+.report-doc {
+  color: #111;
+  font-size: 11px;
+  line-height: 1.4;
+  font-family: 'Plus Jakarta Sans', 'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', system-ui, sans-serif;
+}
+.report-doc header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 2px solid #4b006e;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+.report-doc header img {
+  width: 44px;
+  height: 44px;
+}
+.report-doc h1 {
+  font-size: 20px;
+  font-weight: 800;
+  color: #4b006e;
+}
+.report-doc h2 {
+  font-size: 13px;
+  font-weight: 800;
+  margin: 14px 0 6px;
+}
+.report-doc header p,
+.report-doc .pr-foot {
+  color: #666;
+}
+.report-doc .pr-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.report-doc .pr-stats div {
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 8px;
+}
+.report-doc .pr-stats b {
+  display: block;
+  font-size: 15px;
+  font-weight: 800;
+}
+.report-doc .pr-stats span {
+  color: #666;
+}
+.report-doc .pr-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.report-doc table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.report-doc th,
+.report-doc td {
+  border-bottom: 1px solid #e5e5e5;
+  padding: 4px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+.report-doc th {
+  background: #f6f6f6;
+  font-weight: 700;
+}
+.report-doc .r {
+  text-align: right;
+}
+.report-doc small {
+  color: #777;
+}
+.report-doc .pr-list tr {
+  break-inside: avoid;
+}
+.report-doc .pr-foot {
+  margin-top: 12px;
+  text-align: center;
 }
 
 @media print {
@@ -59,90 +154,11 @@
   body {
     background: #fff !important;
   }
-  body > #root {
+  body > #root,
+  .pdf-capture {
     display: none !important;
   }
   .print-report {
     display: block;
-    color: #111;
-    font-size: 11px;
-  }
-  .print-report header {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    border-bottom: 2px solid #4b006e;
-    padding-bottom: 10px;
-    margin-bottom: 12px;
-  }
-  .print-report header img {
-    width: 44px;
-    height: 44px;
-  }
-  .print-report h1 {
-    font-size: 20px;
-    font-weight: 800;
-    color: #4b006e;
-  }
-  .print-report h2 {
-    font-size: 13px;
-    font-weight: 800;
-    margin: 14px 0 6px;
-  }
-  .print-report header p,
-  .pr-foot {
-    color: #666;
-  }
-  .pr-stats {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  .pr-stats div {
-    border: 1px solid #ddd;
-    border-radius: 8px;
-    padding: 8px;
-  }
-  .pr-stats b {
-    display: block;
-    font-size: 15px;
-    font-weight: 800;
-  }
-  .pr-stats span {
-    color: #666;
-  }
-  .pr-cols {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-  .print-report table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-  .print-report th,
-  .print-report td {
-    border-bottom: 1px solid #e5e5e5;
-    padding: 4px 6px;
-    text-align: left;
-    vertical-align: top;
-  }
-  .print-report th {
-    background: #f6f6f6;
-    font-weight: 700;
-  }
-  .print-report .r {
-    text-align: right;
-  }
-  .print-report small {
-    color: #777;
-  }
-  .pr-list tr {
-    break-inside: avoid;
-  }
-  .pr-foot {
-    margin-top: 12px;
-    text-align: center;
   }
 }

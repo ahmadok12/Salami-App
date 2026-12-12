@@ -15,6 +15,7 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
 
   return createPortal(
     <div className="print-report">
+      <div className="report-doc" data-report-doc>
       <header>
         <img src="./logo-mark.png" alt="" />
         <div>
@@ -126,6 +127,7 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
         </tbody>
       </table>
       <p className="pr-foot">Recorded with Salami — offline-first wedding salami ledger</p>
+      </div>
     </div>,
     document.body
   );

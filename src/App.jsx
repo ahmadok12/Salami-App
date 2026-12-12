@@ -3,7 +3,7 @@ import {
   Settings, Mic, MicOff, ArrowRight, Home, ListChecks, BarChart3,
   FileSpreadsheet, Plus, Search, Download, RefreshCw, Cloud, CloudOff,
   CheckCircle2, ExternalLink, FolderOpen, AlertTriangle, Undo2, Delete,
-  Pencil, ArchiveRestore, ChevronDown, MapPin, Gift, Share2, Printer, History, ChevronRight
+  Pencil, ArchiveRestore, ChevronDown, MapPin, Gift, Share2, Printer, History, ChevronRight, FileDown, Loader2
 } from 'lucide-react';
 import {
   CURRENCY_PRESETS,
@@ -50,6 +50,7 @@ import EntryEditSheet from './components/EntryEditSheet.jsx';
 import SessionSheet from './components/SessionSheet.jsx';
 import GiftPicker, { giftLabel } from './components/GiftPicker.jsx';
 import PrintReport from './components/PrintReport.jsx';
+import { saveReportAsPdf, buildPdfFileName } from './services/pdfExport.js';
 import { groupByGuest, describeEntry, buildSummaryText, normalizeGuestName } from './services/reports.js';
 
 export default function App() {
@@ -95,6 +96,7 @@ export default function App() {
   const [sheetPreviewTab, setSheetPreviewTab] = useState('Ledger');
   const [ledgerView, setLedgerView] = useState('entries'); // entries | guests
   const [expandedGuest, setExpandedGuest] = useState(null);
+  const [savingPdf, setSavingPdf] = useState(false);
 
   // Toast with Undo
   const [toast, setToast] = useState(null);
@@ -764,6 +766,22 @@ export default function App() {
 
   const shareOnWhatsApp = () => {
     window.open(`https://wa.me/?text=${encodeURIComponent(summaryText())}`, '_blank', 'noopener');
+  };
+
+  const handleSavePdf = async () => {
+    if (savingPdf) return;
+    setSavingPdf(true);
+    try {
+      const label = summaryCollector !== 'All' ? `${sessionLabel} ${summaryCollector}` : sessionLabel;
+      const fileName = buildPdfFileName(config.wedding_title, label);
+      const { pages } = await saveReportAsPdf(fileName);
+      showToast(`PDF saved to Downloads — ${pages} page${pages === 1 ? "" : "s"}`);
+    } catch (err) {
+      console.error(err);
+      showToast(`PDF failed: ${err.message || 'try Print / PDF instead'}`);
+    } finally {
+      setSavingPdf(false);
+    }
   };
 
   const shareNative = async () => {
@@ -1589,6 +1607,15 @@ export default function App() {
               </div>
 
               {/* Share / print this session's summary */}
+              <button
+                type="button"
+                onClick={handleSavePdf}
+                disabled={savingPdf}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#4B006E] py-3.5 text-sm font-extrabold text-white shadow-lg shadow-[#4B006E]/20 active:scale-[0.99] disabled:opacity-70"
+              >
+                {savingPdf ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileDown className="h-5 w-5" />}
+                {savingPdf ? 'Creating PDF…' : `Save PDF — ${sessionLabel}`}
+              </button>
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -1614,7 +1641,7 @@ export default function App() {
                   className="flex flex-col items-center gap-1 rounded-2xl bg-[#F6F6F6] py-3 text-[11px] font-extrabold text-[#111111] active:scale-95"
                 >
                   <Printer className="h-5 w-5" />
-                  Print / PDF
+                  Print
                 </button>
               </div>
 

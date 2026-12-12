@@ -6,7 +6,7 @@ An offline-first, minimal-typing Progressive Web App designed for Pakistani wedd
 - **Marquee-ready offline mode:** Saves 100% locally in `IndexedDB` first and syncs automatically to Google Sheets when signal returns.
 - **Cash, Sealed Envelope & Gift modes:** Log instant cash with additive banknote chips, assign auto-incrementing serial numbers (e.g., `A-14`) to sealed *lifafay* and clear them later, or log non-cash gifts (sweets, bouquets, dry fruit…). Any cash or envelope entry can also record a gift alongside it.
 - **Sessions:** Start a session for each function (Mehndi, Barat, Walima, Nikkah…). New entries go into the active session, and the Ledger and Summary show that session only (or switch to *All sessions*).
-- **Share & print:** Send a session summary (total, cash by note, gifts) to WhatsApp, or print / save a PDF with the full guest list.
+- **Share, print & Save PDF:** Send a session summary (total, cash by note, gifts) to WhatsApp, print it, or tap *Save PDF* to download a multi-page A4 report with the full guest list (works offline; Urdu names supported).
 - **Guest history:** A *By guest* view totals what each family gave across sessions, and the Collect screen shows what a guest gave before as you type their name.
 - **Edit & archive:** Fix any entry after saving, or archive it (soft delete) — archived entries leave the totals but stay restorable.
 - **End-of-night cash reconciliation:** Tracks physical note denominations (`Rs. 5,000` down to `Rs. 10`, plus `GBP`, `USD`, `AED`) per collector.
