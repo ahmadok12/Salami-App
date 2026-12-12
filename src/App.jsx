@@ -3,7 +3,7 @@ import {
   Settings, Mic, MicOff, ArrowRight, Home, ListChecks, BarChart3,
   FileSpreadsheet, Plus, Search, Download, RefreshCw, Cloud, CloudOff,
   CheckCircle2, ExternalLink, FolderOpen, AlertTriangle, Undo2, Delete,
-  Pencil, ArchiveRestore
+  Pencil, ArchiveRestore, ChevronDown, MapPin, Gift
 } from 'lucide-react';
 import {
   CURRENCY_PRESETS,
@@ -13,7 +13,8 @@ import {
   breakdownAmountToNotes,
   serializeNotesBreakdown,
   parseNotesBreakdown,
-  generateEntryId
+  generateEntryId,
+  CURRENCY_VOICE_DEFAULT
 } from './config/defaults.js';
 import {
   loadLocalConfig,
@@ -28,9 +29,12 @@ import {
   requestPersistentStorage,
   upsertSyncedEntries,
   isOnboardingCompleted,
-  setOnboardingCompleted
+  setOnboardingCompleted,
+  mergeRemoteConfig,
+  loadActiveSession,
+  saveActiveSession
 } from './db/indexedDb.js';
-import { isGoogleConfigured, signInWithGoogle, getAccessToken } from './services/googleAuth.js';
+import { isGoogleConfigured, signInWithGoogle, getAccessToken, getStoredUser } from './services/googleAuth.js';
 import {
   createWeddingSpreadsheet,
   openGooglePicker,
@@ -43,13 +47,16 @@ import BanknoteTile from './components/BanknoteTile.jsx';
 import Preloader from './components/Preloader.jsx';
 import OnboardingFlow from './components/OnboardingFlow.jsx';
 import EntryEditSheet from './components/EntryEditSheet.jsx';
+import SessionSheet from './components/SessionSheet.jsx';
+import GiftPicker, { giftLabel } from './components/GiftPicker.jsx';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('collect'); // collect | ledger | summary | sheet
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [entries, setEntries] = useState([]);
   const [sheetMeta, setSheetMeta] = useState({ spreadsheetId: null, spreadsheetName: null, spreadsheetUrl: null });
-  const [googleUser, setGoogleUser] = useState(null);
+  const [googleUser, setGoogleUser] = useState(() => getStoredUser());
+  const [needsAuth, setNeedsAuth] = useState(false);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [pendingQueue, setPendingQueue] = useState(0);
   const [syncingNow, setSyncingNow] = useState(false);
@@ -57,20 +64,24 @@ export default function App() {
   const [showPreloader, setShowPreloader] = useState(true);
   const [preloaderFading, setPreloaderFading] = useState(false);
   const [onboardingDone, setOnboardingDone] = useState(true);
+  const [activeSession, setActiveSession] = useState(''); // '' = all sessions
+  const [sessionSheetOpen, setSessionSheetOpen] = useState(false);
 
   // Collect form state (all optional fields deselected by default)
-  const [mode, setMode] = useState('Cash'); // Cash | Envelope
+  const [mode, setMode] = useState('Cash'); // Cash | Envelope | Gift
   const [amount, setAmount] = useState(0);
   const [notesMap, setNotesMap] = useState({});
   const [customAmountInput, setCustomAmountInput] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [guestName, setGuestName] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('');
-  const [selectedEvent, setSelectedEvent] = useState('');
   const [selectedSide, setSelectedSide] = useState('');
   const [selectedCity, setSelectedCity] = useState('');
   const [customCity, setCustomCity] = useState('');
   const [note, setNote] = useState('');
+  const [gifts, setGifts] = useState([]);
+  const [giftDetails, setGiftDetails] = useState('');
+  const [showGiftPicker, setShowGiftPicker] = useState(false);
   const [listening, setListening] = useState(false);
 
   // Ledger / Summary / Sheet tab state
@@ -97,13 +108,15 @@ export default function App() {
     (async () => {
       const minDelay = new Promise((resolve) => setTimeout(resolve, 950));
       await requestPersistentStorage();
-      const [cfg, meta, savedEntries, qCount, onboarded] = await Promise.all([
+      const [cfg, meta, savedEntries, qCount, onboarded, session] = await Promise.all([
         loadLocalConfig(),
         loadSheetMeta(),
         getAllEntries(),
         getPendingQueueCount(),
-        isOnboardingCompleted()
+        isOnboardingCompleted(),
+        loadActiveSession()
       ]);
+      setActiveSession(session);
       setConfig(cfg);
       setSheetMeta(meta);
       setEntries(savedEntries);
@@ -112,13 +125,12 @@ export default function App() {
       await minDelay;
       setPreloaderFading(true);
       setTimeout(() => setShowPreloader(false), 320);
+      if (meta?.spreadsheetId) applySyncResult(await processSyncQueue({ pull: true }));
     })();
 
     const onOnline = async () => {
       setIsOnline(true);
-      const res = await processSyncQueue();
-      setPendingQueue(res.remaining);
-      setEntries(await getAllEntries());
+      applySyncResult(await processSyncQueue({ pull: true }));
     };
     const onOffline = () => setIsOnline(false);
 
@@ -129,6 +141,16 @@ export default function App() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  // Every minute while online and connected: upload anything queued and pull other collectors' rows
+  useEffect(() => {
+    if (!sheetMeta.spreadsheetId) return undefined;
+    const id = setInterval(async () => {
+      if (!navigator.onLine || !getAccessToken() || document.hidden) return;
+      applySyncResult(await processSyncQueue({ pull: true }));
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [sheetMeta.spreadsheetId]);
 
   // onUndo: optional async callback shown as an "Undo" button on the toast
   const showToast = (message, onUndo = null) => {
@@ -141,17 +163,71 @@ export default function App() {
   const activeEntries = useMemo(() => entries.filter((e) => !e.archived), [entries]);
   const archivedEntries = useMemo(() => entries.filter((e) => e.archived), [entries]);
 
-  // Leave the Archived filter once nothing is archived (e.g. after restoring the last one)
-  useEffect(() => {
-    if (ledgerFilter === 'Archived' && archivedEntries.length === 0) setLedgerFilter('All');
-  }, [ledgerFilter, archivedEntries.length]);
+  // Single place that reacts to a sync run (queue count, reconnect prompt, pulled rows/config)
+  async function applySyncResult(res) {
+    if (!res) return res;
+    setPendingQueue(res.remaining);
+    setNeedsAuth(Boolean(res.needsAuth));
+    if (res.config) setConfig(res.config);
+    if (res.synced > 0 || res.pulled > 0) setEntries(await getAllEntries());
+    return res;
+  }
+
+  const runSync = async (opts) => applySyncResult(await processSyncQueue(opts));
 
   const refreshAfterWrite = async () => {
     setEntries(await getAllEntries());
     setPendingQueue(await getPendingQueueCount());
-    const res = await processSyncQueue();
-    setPendingQueue(res.remaining);
-    if (res.synced > 0) setEntries(await getAllEntries());
+    await runSync();
+  };
+
+  // ---------- Sessions (Mehndi / Barat / Walima …) ----------
+  const sessions = useMemo(() => {
+    const fromEntries = entries.map((e) => e.event).filter(Boolean);
+    return Array.from(new Set([...(config.events || []), ...fromEntries]));
+  }, [config.events, entries]);
+
+  // Entries of the active session (or everything when "All sessions" is selected)
+  const scopedEntries = useMemo(
+    () => (activeSession ? activeEntries.filter((e) => e.event === activeSession) : activeEntries),
+    [activeEntries, activeSession]
+  );
+  const scopedArchived = useMemo(
+    () => (activeSession ? archivedEntries.filter((e) => e.event === activeSession) : archivedEntries),
+    [archivedEntries, activeSession]
+  );
+
+  const sessionStats = useMemo(() => {
+    const stats = { '': { count: 0, total: 0 } };
+    activeEntries.forEach((e) => {
+      const key = e.event || '';
+      if (!stats[key]) stats[key] = { count: 0, total: 0 };
+      const add = (k) => {
+        stats[k].count += 1;
+        if (e.status === 'Collected' && e.amount && (e.currency || config.currency) === config.currency) {
+          stats[k].total += Number(e.amount);
+        }
+      };
+      add(key);
+      if (key) add('');
+    });
+    return stats;
+  }, [activeEntries, config.currency]);
+
+  const selectSession = async (name) => {
+    setActiveSession(name);
+    await saveActiveSession(name);
+    setSessionSheetOpen(false);
+    setLedgerFilter('All');
+    setSummaryCollector('All');
+  };
+
+  const createSession = async (name) => {
+    const saved = await saveLocalConfig({ ...config, events: [...(config.events || []), name] }, true);
+    setConfig(saved);
+    await selectSession(name);
+    showToast(`Started session: ${name}`);
+    await runSync();
   };
 
   // Next auto-incrementing envelope number scoped to device prefix
@@ -251,7 +327,7 @@ export default function App() {
       return;
     }
     const recognition = new SpeechRecognition();
-    recognition.lang = 'en-PK';
+    recognition.lang = config.voice_lang || CURRENCY_VOICE_DEFAULT[config.currency] || 'en-PK';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
     setListening(true);
@@ -272,11 +348,13 @@ export default function App() {
     setShowCustomInput(false);
     setGuestName('');
     setSelectedGroup('');
-    setSelectedEvent('');
     setSelectedSide('');
     setSelectedCity('');
     setCustomCity('');
     setNote('');
+    setGifts([]);
+    setGiftDetails('');
+    setShowGiftPicker(false);
   };
 
   const handleSaveAndNext = async () => {
@@ -289,30 +367,38 @@ export default function App() {
       showToast('Please tap an amount.');
       return;
     }
+    if (mode === 'Gift' && gifts.length === 0 && !giftDetails.trim()) {
+      showToast('Pick a gift (e.g. Sweets) or add details.');
+      return;
+    }
 
     const finalCity = customCity.trim() || selectedCity;
     const isEnvelope = mode === 'Envelope';
-    const breakdown = isEnvelope ? '' : serializeNotesBreakdown(notesMap);
+    const isGift = mode === 'Gift';
+    const hasCash = mode === 'Cash';
+    const breakdown = hasCash ? serializeNotesBreakdown(notesMap) : '';
 
     const entry = {
       id: generateEntryId(),
       timestamp: new Date().toISOString(),
       guest_name: trimmedName,
-      amount: isEnvelope ? null : amount,
+      amount: hasCash ? amount : null,
       currency: config.currency,
       mode,
       envelope_no: isEnvelope ? nextEnvelopeNo : '',
       status: isEnvelope ? 'Pending' : 'Collected',
       notes_breakdown: breakdown,
-      notes_map: isEnvelope ? {} : notesMap,
+      notes_map: hasCash ? notesMap : {},
       collected_by: googleUser?.name || config.active_collector || 'Collector 1',
-      event: selectedEvent,
+      event: activeSession,
       group: selectedGroup,
       side: selectedSide,
       city: finalCity,
       note: note.trim(),
       archived: false,
-      updated_at: ''
+      updated_at: '',
+      gifts: [...gifts],
+      gift_details: giftDetails.trim()
     };
 
     await addEntryOfflineFirst(entry);
@@ -320,17 +406,18 @@ export default function App() {
     setPendingQueue(await getPendingQueueCount());
     resetCollectForm();
 
+    const giftText = entry.gifts.length ? entry.gifts.join(', ') : entry.gift_details;
     showToast(
       isEnvelope
         ? `Saved Envelope ${entry.envelope_no} — ${entry.guest_name}`
-        : `Saved ${entry.guest_name} — ${formatCurrency(entry.amount, entry.currency)}`,
+        : isGift
+        ? `Saved ${entry.guest_name} — 🎁 ${giftText}`
+        : `Saved ${entry.guest_name} — ${formatCurrency(entry.amount, entry.currency)}${giftText ? ' + 🎁' : ''}`,
       () => handleUndoSave(entry.id)
     );
 
     // Trigger background sync if online & connected
-    const res = await processSyncQueue();
-    setPendingQueue(res.remaining);
-    if (res.synced > 0) setEntries(await getAllEntries());
+    await runSync();
   };
 
   // Undo of a brand-new save: hard-delete if it never reached the Sheet, otherwise archive it
@@ -346,10 +433,11 @@ export default function App() {
     const currency = original.currency || config.currency;
     const newAmount = form.amount === '' ? null : Number(form.amount);
     const isEnvelope = form.mode === 'Envelope';
+    const isGift = form.mode === 'Gift';
     const amountChanged = newAmount !== (original.amount ?? null);
 
     let notesMap = original.notes_map || {};
-    if (!newAmount) notesMap = {};
+    if (!newAmount || isGift) notesMap = {};
     else if (amountChanged || Object.keys(notesMap).length === 0) {
       notesMap = breakdownAmountToNotes(newAmount, currency);
     }
@@ -358,7 +446,7 @@ export default function App() {
       ...original,
       guest_name: form.guest_name.trim(),
       mode: form.mode,
-      amount: newAmount,
+      amount: isGift ? null : newAmount,
       envelope_no: isEnvelope ? form.envelope_no.trim() : '',
       status: isEnvelope && !newAmount ? 'Pending' : 'Collected',
       notes_map: notesMap,
@@ -368,6 +456,8 @@ export default function App() {
       side: form.side,
       city: form.city.trim(),
       note: form.note.trim(),
+      gifts: [...form.gifts],
+      gift_details: form.gift_details.trim(),
       updated_at: new Date().toISOString()
     };
 
@@ -408,13 +498,16 @@ export default function App() {
     setEntries(freshEntries);
     setPendingQueue(await getPendingQueueCount());
 
-    const nextPending = freshEntries.find((e) => e.status === 'Pending' && !e.archived && e.id !== entry.id);
+    const nextPending = freshEntries.find(
+      (e) =>
+        e.status === 'Pending' &&
+        !e.archived &&
+        e.id !== entry.id &&
+        (!activeSession || e.event === activeSession)
+    );
     setClearingEntry(nextPending || null);
     showToast(`Cleared ${entry.envelope_no} — ${formatCurrency(clearedAmount, updated.currency)}`);
-
-    const res = await processSyncQueue();
-    setPendingQueue(res.remaining);
-    if (res.synced > 0) setEntries(await getAllEntries());
+    await runSync();
   };
 
   const handleSaveConfig = async (newCfg) => {
@@ -422,8 +515,7 @@ export default function App() {
     setConfig(saved);
     setPendingQueue(await getPendingQueueCount());
     showToast('Wedding settings saved.');
-    const res = await processSyncQueue();
-    setPendingQueue(res.remaining);
+    await runSync();
   };
 
   const handleCompleteOnboarding = async (newCfg) => {
@@ -440,6 +532,7 @@ export default function App() {
     try {
       const { accessToken, user } = await signInWithGoogle();
       setGoogleUser(user);
+      setNeedsAuth(false);
 
       let activeCfg = config;
       if (user.name && (!config.active_collector || config.active_collector === 'Collector 1')) {
@@ -454,8 +547,7 @@ export default function App() {
           const meta = await createWeddingSpreadsheet(accessToken, activeCfg);
           await saveSheetMeta(meta);
           setSheetMeta(meta);
-          const res = await processSyncQueue();
-          setPendingQueue(res.remaining);
+          await runSync();
           setEntries(await getAllEntries());
           showToast(`Signed in & created "${meta.spreadsheetName}"!`);
         } catch (sheetErr) {
@@ -466,8 +558,7 @@ export default function App() {
       } else {
         setSyncingNow(true);
         try {
-          const res = await processSyncQueue();
-          setPendingQueue(res.remaining);
+          const res = await runSync({ pull: true });
           setEntries(await getAllEntries());
           showToast(
             res.synced > 0
@@ -494,8 +585,7 @@ export default function App() {
       const meta = await createWeddingSpreadsheet(token, config);
       await saveSheetMeta(meta);
       setSheetMeta(meta);
-      const res = await processSyncQueue();
-      setPendingQueue(res.remaining);
+      await runSync();
       setEntries(await getAllEntries());
       showToast('Wedding Google Sheet created & linked!');
     } catch (err) {
@@ -518,12 +608,12 @@ export default function App() {
       await saveSheetMeta(picked);
       setSheetMeta(picked);
       const remote = await fetchLedgerAndConfig(token, picked.spreadsheetId);
-      if (remote.config && Object.keys(remote.config).length > 0) {
-        const mergedCfg = await saveLocalConfig({ ...config, ...remote.config }, false);
-        setConfig(mergedCfg);
-      }
+      // keeps this device's collector name + envelope prefix, and any edits not yet uploaded
+      const mergedCfg = await mergeRemoteConfig(remote.config, { force: true });
+      if (mergedCfg) setConfig(mergedCfg);
       await upsertSyncedEntries(remote.entries);
       setEntries(await getAllEntries());
+      await runSync();
       showToast(`Connected to ${picked.spreadsheetName}`);
     } catch (err) {
       showToast(err.message);
@@ -534,44 +624,64 @@ export default function App() {
 
   const handleManualSync = async () => {
     setSyncingNow(true);
-    const res = await processSyncQueue();
-    setPendingQueue(res.remaining);
+    const res = await runSync({ pull: true });
     setEntries(await getAllEntries());
     setSyncingNow(false);
     if (res.offline) showToast('Offline — entries safely stored on device.');
     else if (res.localOnly) showToast('Local Mode — connect a Google Sheet to sync.');
-    else showToast(`Synced ${res.synced} item(s) to Google Sheets.`);
+    else if (res.needsAuth) showToast('Google session expired — tap Reconnect to keep syncing.');
+    else if (res.busy) showToast('Sync already running…');
+    else {
+      const parts = [`Uploaded ${res.synced}`];
+      if (res.pulled) parts.push(`downloaded ${res.pulled}`);
+      if (res.failed) parts.push(`${res.failed} will retry`);
+      showToast(parts.join(' • '));
+    }
   };
 
   // Derived metrics
-  const pendingEnvelopes = useMemo(() => activeEntries.filter((e) => e.status === 'Pending'), [activeEntries]);
+  const pendingEnvelopes = useMemo(() => scopedEntries.filter((e) => e.status === 'Pending'), [scopedEntries]);
   const collectors = useMemo(
-    () => Array.from(new Set(activeEntries.map((e) => e.collected_by).filter(Boolean))),
-    [activeEntries]
+    () => Array.from(new Set(scopedEntries.map((e) => e.collected_by).filter(Boolean))),
+    [scopedEntries]
   );
 
   const filteredLedger = useMemo(() => {
-    const base = ledgerFilter === 'Archived' ? archivedEntries : activeEntries;
-    const special = ['All', 'Pending', 'Archived'];
+    const base = ledgerFilter === 'Archived' ? scopedArchived : scopedEntries;
     return base.filter((e) => {
       if (ledgerFilter === 'Pending' && e.status !== 'Pending') return false;
-      if (!special.includes(ledgerFilter) && e.event !== ledgerFilter) return false;
+      if (ledgerFilter === 'Gifts' && !(e.gifts?.length || e.gift_details)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        return [e.guest_name, e.envelope_no, e.city, e.note, e.group]
+        return [e.guest_name, e.envelope_no, e.city, e.note, e.group, e.gift_details, (e.gifts || []).join(' ')]
           .some((v) => (v || '').toLowerCase().includes(q));
       }
       return true;
     });
-  }, [activeEntries, archivedEntries, ledgerFilter, searchQuery]);
+  }, [scopedEntries, scopedArchived, ledgerFilter, searchQuery]);
+
+  const giftEntryCount = useMemo(
+    () => scopedEntries.filter((e) => e.gifts?.length || e.gift_details).length,
+    [scopedEntries]
+  );
+
+  // Leave the Archived filter once nothing is archived (e.g. after restoring the last one)
+  useEffect(() => {
+    if (ledgerFilter === 'Archived' && scopedArchived.length === 0) setLedgerFilter('All');
+    if (ledgerFilter === 'Gifts' && giftEntryCount === 0) setLedgerFilter('All');
+  }, [ledgerFilter, scopedArchived.length, giftEntryCount]);
+
 
   const summaryStats = useMemo(() => {
     const scoped =
       summaryCollector === 'All'
-        ? activeEntries
-        : activeEntries.filter((e) => e.collected_by === summaryCollector);
+        ? scopedEntries
+        : scopedEntries.filter((e) => e.collected_by === summaryCollector);
 
     let totalAmount = 0;
+    const otherCurrencies = {};
+    const giftCounts = {};
+    let giftEntries = 0;
     let totalNotes = 0;
     const denomCounts = {};
     currencyPreset.denominations.forEach((d) => {
@@ -579,6 +689,18 @@ export default function App() {
     });
 
     scoped.forEach((e) => {
+      if (e.gifts?.length || e.gift_details) {
+        giftEntries += 1;
+        (e.gifts?.length ? e.gifts : ['Other']).forEach((g) => {
+          giftCounts[g] = (giftCounts[g] || 0) + 1;
+        });
+      }
+      const entryCurrency = e.currency || config.currency;
+      if (e.status === 'Collected' && e.amount && entryCurrency !== config.currency) {
+        // never mix currencies into one total — list them separately
+        otherCurrencies[entryCurrency] = (otherCurrencies[entryCurrency] || 0) + Number(e.amount);
+        return;
+      }
       if (e.status === 'Collected' && e.amount) {
         totalAmount += Number(e.amount);
         const map =
@@ -599,16 +721,22 @@ export default function App() {
     const totalEnvelopes = scoped.filter((e) => e.mode === 'Envelope').length;
     const clearedEnvelopes = scoped.filter((e) => e.mode === 'Envelope' && e.status === 'Collected').length;
 
+    const uniqueGuests = new Set(scoped.map((e) => e.guest_name.trim().toLowerCase().replace(/\s+/g, ' ')));
+
     return {
       totalAmount,
-      guestCount: scoped.length,
+      otherCurrencies,
+      giftCounts,
+      giftEntries,
+      entryCount: scoped.length,
+      guestCount: uniqueGuests.size,
       pendingCount: scoped.filter((e) => e.status === 'Pending').length,
       totalEnvelopes,
       clearedEnvelopes,
       totalNotes,
       denomCounts
     };
-  }, [activeEntries, summaryCollector, currencyPreset, config.currency]);
+  }, [scopedEntries, summaryCollector, currencyPreset, config.currency]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F2D5BB] sm:py-6">
@@ -660,9 +788,11 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setActiveTab('sheet')}
+              onClick={() => (needsAuth && isOnline ? handleGoogleSignIn() : setActiveTab('sheet'))}
               className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold ${
-                !isOnline
+                needsAuth && isOnline
+                  ? 'bg-amber-100 text-amber-800'
+                  : !isOnline
                   ? 'bg-amber-100 text-amber-800'
                   : sheetMeta.spreadsheetId && pendingQueue === 0
                   ? 'bg-emerald-100 text-emerald-800'
@@ -671,10 +801,12 @@ export default function App() {
             >
               <span
                 className={`h-2 w-2 rounded-full ${
-                  !isOnline ? 'bg-amber-500' : sheetMeta.spreadsheetId ? 'bg-emerald-500' : 'bg-[#FF7A00]'
+                  !isOnline || needsAuth ? 'bg-amber-500' : sheetMeta.spreadsheetId ? 'bg-emerald-500' : 'bg-[#FF7A00]'
                 }`}
               />
-              {!isOnline
+              {needsAuth && isOnline
+                ? `Reconnect${pendingQueue ? ` (${pendingQueue})` : ''}`
+                : !isOnline
                 ? `Offline (${pendingQueue})`
                 : sheetMeta.spreadsheetId
                 ? pendingQueue > 0
@@ -693,23 +825,47 @@ export default function App() {
           </div>
         </header>
 
+        {/* Active session switcher (Mehndi / Barat / Walima …) */}
+        {activeTab !== 'sheet' && (
+          <div className="px-6 pb-3">
+            <button
+              type="button"
+              onClick={() => setSessionSheetOpen(true)}
+              className="flex w-full items-center justify-between rounded-2xl border border-neutral-200 bg-white px-4 py-2.5 text-left active:scale-[0.99]"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <MapPin className="h-4 w-4 shrink-0 text-[#FF7A00]" />
+                <span className="truncate text-sm font-extrabold text-[#111111]">
+                  {activeSession || 'All sessions'}
+                </span>
+                <span className="shrink-0 text-[11px] font-semibold text-neutral-400">
+                  {(sessionStats[activeSession]?.count || 0)} entries
+                </span>
+              </span>
+              <span className="flex items-center gap-1 text-[11px] font-bold text-[#FF7A00]">
+                {activeSession ? 'Switch' : 'Choose'} <ChevronDown className="h-4 w-4" />
+              </span>
+            </button>
+          </div>
+        )}
+
         {/* Scrollable Body */}
         <main className="flex-1 overflow-y-auto px-6 pb-28">
           {/* ================= COLLECT TAB ================= */}
           {activeTab === 'collect' && (
             <div className="space-y-5">
               {/* Mode Toggle */}
-              <div className="grid grid-cols-2 gap-1.5 rounded-full bg-[#F6F6F6] p-1">
-                {['Cash', 'Envelope'].map((m) => (
+              <div className="grid grid-cols-3 gap-1 rounded-full bg-[#F6F6F6] p-1">
+                {['Cash', 'Envelope', 'Gift'].map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setMode(m)}
-                    className={`rounded-full py-2.5 text-sm font-bold transition ${
+                    className={`rounded-full py-2.5 text-[13px] font-bold transition ${
                       mode === m ? 'bg-[#111111] text-white shadow-sm' : 'text-neutral-500'
                     }`}
                   >
-                    {m === 'Cash' ? '💵 Cash' : '✉️ Sealed Envelope'}
+                    {m === 'Cash' ? '💵 Cash' : m === 'Envelope' ? '✉️ Envelope' : '🎁 Gift only'}
                   </button>
                 ))}
               </div>
@@ -810,6 +966,20 @@ export default function App() {
                     </div>
                   )}
                 </div>
+              ) : mode === 'Gift' ? (
+                <div className="rounded-[24px] bg-[#F6F6F6] p-4">
+                  <GiftPicker
+                    giftTypes={config.gift_types}
+                    gifts={gifts}
+                    details={giftDetails}
+                    required
+                    onGrey
+                    onChange={({ gifts: g, details }) => {
+                      setGifts(g);
+                      setGiftDetails(details);
+                    }}
+                  />
+                </div>
               ) : (
                 <div className="rounded-[24px] bg-[#111111] p-5 text-white">
                   <span className="text-xs font-bold uppercase tracking-wider text-neutral-400">
@@ -826,6 +996,30 @@ export default function App() {
                   </p>
                 </div>
               )}
+
+              {/* Optional non-cash gift alongside cash / envelope */}
+              {mode !== 'Gift' &&
+                (showGiftPicker || gifts.length > 0 || giftDetails ? (
+                  <div className="rounded-[24px] border border-neutral-100 p-4">
+                    <GiftPicker
+                      giftTypes={config.gift_types}
+                      gifts={gifts}
+                      details={giftDetails}
+                      onChange={({ gifts: g, details }) => {
+                        setGifts(g);
+                        setGiftDetails(details);
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowGiftPicker(true)}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-neutral-300 py-2.5 text-xs font-bold text-neutral-500 active:bg-[#F6F6F6]"
+                  >
+                    <Gift className="h-4 w-4" /> Also gave a gift? (sweets, bouquet…)
+                  </button>
+                ))}
 
               {/* Guest Name + Honorifics (Starting from Haji) */}
               <div className="space-y-2.5">
@@ -897,7 +1091,7 @@ export default function App() {
               {/* Optional Fields — Hidden by default; toggled in Wedding Settings */}
               {(() => {
                 const vf = config.visible_fields || {};
-                const anyVisible = vf.group || vf.event || vf.side || vf.city || vf.note;
+                const anyVisible = vf.group || vf.side || vf.city || vf.note;
                 if (!anyVisible) return null;
                 return (
                   <div className="space-y-4 border-t border-neutral-100 pt-4">
@@ -925,32 +1119,8 @@ export default function App() {
                       </div>
                     )}
 
-                    {(vf.event || vf.side) && (
-                      <div className={`grid gap-3 ${vf.event && vf.side ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                        {vf.event && (
-                          <div className="space-y-1.5">
-                            <span className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-                              Event (Optional)
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {config.events.map((ev) => (
-                                <button
-                                  key={ev}
-                                  type="button"
-                                  onClick={() => setSelectedEvent(selectedEvent === ev ? '' : ev)}
-                                  className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${
-                                    selectedEvent === ev
-                                      ? 'bg-[#111111] text-white'
-                                      : 'bg-[#F6F6F6] text-[#111111]'
-                                  }`}
-                                >
-                                  {ev}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
+                    {vf.side && (
+                      <div className="grid grid-cols-1 gap-3">
                         {vf.side && (
                           <div className="space-y-1.5">
                             <span className="text-xs font-bold uppercase tracking-wider text-neutral-400">
@@ -1036,11 +1206,14 @@ export default function App() {
                 <div>
                   <div className="text-base font-extrabold">Save & Next</div>
                   <div className="text-xs font-medium text-white/85">
-                    {mode === 'Cash'
+                    {(mode === 'Cash'
                       ? amount > 0
-                        ? `Log ${formatCurrency(amount, config.currency)} offline-first`
+                        ? `Log ${formatCurrency(amount, config.currency)}`
                         : 'Saves instantly to device & Sheet'
-                      : `Assign Envelope #${nextEnvelopeNo} as Pending`}
+                      : mode === 'Gift'
+                      ? 'Log gift (no cash)'
+                      : `Assign Envelope #${nextEnvelopeNo} as Pending`) +
+                      (activeSession ? ` • ${activeSession}` : '')}
                   </div>
                 </div>
                 <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#111111] text-white">
@@ -1065,7 +1238,12 @@ export default function App() {
               </div>
 
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-                {['All', 'Pending', ...config.events, ...(archivedEntries.length > 0 ? ['Archived'] : [])].map((f) => (
+                {[
+                  'All',
+                  'Pending',
+                  ...(giftEntryCount > 0 ? ['Gifts'] : []),
+                  ...(scopedArchived.length > 0 ? ['Archived'] : [])
+                ].map((f) => (
                   <button
                     key={f}
                     onClick={() => setLedgerFilter(f)}
@@ -1078,7 +1256,9 @@ export default function App() {
                     {f === 'Pending'
                       ? `Pending Envelopes (${pendingEnvelopes.length})`
                       : f === 'Archived'
-                      ? `Archived (${archivedEntries.length})`
+                      ? `Archived (${scopedArchived.length})`
+                      : f === 'Gifts'
+                      ? `🎁 Gifts (${giftEntryCount})`
                       : f}
                   </button>
                 ))}
@@ -1086,7 +1266,7 @@ export default function App() {
 
               {filteredLedger.length === 0 ? (
                 <div className="rounded-[24px] bg-[#F6F6F6] p-8 text-center">
-                  {activeEntries.length === 0 && ledgerFilter !== 'Archived' ? (
+                  {scopedEntries.length === 0 && ledgerFilter !== 'Archived' ? (
                     <>
                       <p className="text-sm font-bold text-neutral-500">No entries yet.</p>
                       <p className="mt-1 text-xs text-neutral-400">
@@ -1119,9 +1299,9 @@ export default function App() {
                             <span className="text-[11px] font-bold text-[#FF7A00]">
                               {isPending
                                 ? `Pending Envelope #${item.envelope_no} — Tap to Clear`
-                                : `${item.mode}${item.envelope_no ? ` #${item.envelope_no}` : ''}${
-                                    item.event ? ` • ${item.event}` : ''
-                                  }`}
+                                : `${item.mode === 'Gift' ? '🎁 Gift' : item.mode}${
+                                    item.envelope_no ? ` #${item.envelope_no}` : ''
+                                  }${item.event && !activeSession ? ` • ${item.event}` : ''}`}
                             </span>
                             <h3 className="mt-0.5 text-base font-extrabold text-[#111111]">
                               {item.guest_name}
@@ -1139,6 +1319,11 @@ export default function App() {
                                 .filter(Boolean)
                                 .join(' • ')}
                             </p>
+                            {(item.gifts?.length > 0 || item.gift_details) && (
+                              <p className="mt-1 text-xs font-semibold text-[#4B006E]">
+                                {[...(item.gifts || []).map(giftLabel), item.gift_details].filter(Boolean).join(' • ')}
+                              </p>
+                            )}
                             {item.note && (
                               <p className="mt-0.5 text-xs italic text-neutral-500">“{item.note}”</p>
                             )}
@@ -1146,7 +1331,7 @@ export default function App() {
 
                           <div className="text-right">
                             <div className="text-base font-extrabold text-[#111111]">
-                              {isPending ? '—' : formatCurrency(item.amount, item.currency)}
+                              {isPending ? '—' : item.mode === 'Gift' ? '🎁' : formatCurrency(item.amount, item.currency)}
                             </div>
                             <span
                               className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -1208,6 +1393,9 @@ export default function App() {
 
               {/* Jet-Black Hero Card */}
               <div className="rounded-[28px] bg-[#111111] p-5 text-white">
+                <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                  {activeSession ? `${activeSession} session` : 'All sessions'}
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
                     <div className="text-xl font-extrabold text-[#FF7A00]">
@@ -1219,7 +1407,9 @@ export default function App() {
                   </div>
                   <div>
                     <div className="text-xl font-extrabold">{summaryStats.guestCount}</div>
-                    <div className="text-[11px] font-semibold text-neutral-400">Guests</div>
+                    <div className="text-[11px] font-semibold text-neutral-400">
+                      Guests{summaryStats.entryCount !== summaryStats.guestCount ? ` (${summaryStats.entryCount} entries)` : ''}
+                    </div>
                   </div>
                   <div>
                     <div className="text-xl font-extrabold">{summaryStats.pendingCount}</div>
@@ -1306,7 +1496,54 @@ export default function App() {
                     {formatCurrency(summaryStats.totalAmount, config.currency)}
                   </span>
                 </div>
+
+                {Object.keys(summaryStats.otherCurrencies).length > 0 && (
+                  <div className="mt-3 rounded-2xl bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
+                    <div className="mb-1 font-extrabold">Other currencies (not in total above)</div>
+                    {Object.entries(summaryStats.otherCurrencies).map(([code, total]) => (
+                      <div key={code} className="flex justify-between">
+                        <span>{code}</span>
+                        <span>{formatCurrency(total, code)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
+
+              {/* Non-cash gifts */}
+              {summaryStats.giftEntries > 0 && (
+                <div className="rounded-[24px] bg-[#F6F6F6] p-5">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div>
+                      <h2 className="text-base font-extrabold text-[#111111]">Gifts Received</h2>
+                      <p className="text-xs font-medium text-neutral-500">Sweets, bouquets and other non-cash gifts</p>
+                    </div>
+                    <span className="rounded-full bg-[#111111] px-3 py-1 text-xs font-bold text-white">
+                      {summaryStats.giftEntries} guests
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.entries(summaryStats.giftCounts)
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([g, n]) => (
+                        <div key={g} className="flex items-center justify-between rounded-2xl bg-white px-3.5 py-2.5">
+                          <span className="text-sm font-bold text-[#111111]">{giftLabel(g)}</span>
+                          <span className="text-sm font-extrabold text-[#111111]">× {n}</span>
+                        </div>
+                      ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('ledger');
+                      setLedgerFilter('Gifts');
+                    }}
+                    className="mt-3 w-full rounded-full bg-white py-2.5 text-xs font-bold text-[#111111]"
+                  >
+                    See who gave what
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1350,6 +1587,15 @@ export default function App() {
                     </button>
                   ) : (
                     <>
+                      {(needsAuth || !getAccessToken()) && (
+                        <button
+                          onClick={handleGoogleSignIn}
+                          disabled={syncingNow}
+                          className="rounded-full bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-[#111111]"
+                        >
+                          Reconnect Google
+                        </button>
+                      )}
                       <button
                         onClick={handleCreateSheet}
                         disabled={syncingNow}
@@ -1568,9 +1814,21 @@ export default function App() {
           onSaveAndNext={handleClearEnvelope}
         />
 
+        <SessionSheet
+          open={sessionSheetOpen}
+          sessions={sessions}
+          stats={sessionStats}
+          activeSession={activeSession}
+          currency={config.currency}
+          onSelect={selectSession}
+          onCreate={createSession}
+          onClose={() => setSessionSheetOpen(false)}
+        />
+
         <EntryEditSheet
           entry={editingEntry}
           config={config}
+          sessions={sessions}
           nextEnvelopeNo={nextEnvelopeNo}
           onClose={() => setEditingEntry(null)}
           onSave={handleSaveEdit}

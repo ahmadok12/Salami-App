@@ -1,4 +1,19 @@
-import { LEDGER_HEADERS, DEFAULT_CONFIG, parseNotesBreakdown } from '../config/defaults.js';
+import { LEDGER_HEADERS, LEDGER_LAST_COL, DEFAULT_CONFIG, parseNotesBreakdown } from '../config/defaults.js';
+
+const COL = LEDGER_LAST_COL;
+
+/** Error that keeps the HTTP status so the sync engine can tell auth failures from bad rows. */
+async function httpError(label, res) {
+  let detail = '';
+  try {
+    detail = (await res.text()).slice(0, 200);
+  } catch {
+    // ignore
+  }
+  const err = new Error(`${label} (${res.status})${detail ? `: ${detail}` : ''}`);
+  err.status = res.status;
+  return err;
+}
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -20,7 +35,9 @@ function entryToRow(entry) {
     entry.city || '',
     entry.note || '',
     Boolean(entry.archived),
-    entry.updated_at || ''
+    entry.updated_at || '',
+    Array.isArray(entry.gifts) ? entry.gifts.join(', ') : entry.gifts || '',
+    entry.gift_details || ''
   ];
 }
 
@@ -28,7 +45,7 @@ function rowToEntry(row) {
   const [
     id, timestamp, guest_name, amount, currency, mode, envelope_no,
     status, notes_breakdown, collected_by, event, group, side, city, note,
-    archived, updated_at
+    archived, updated_at, gifts, gift_details
   ] = row;
 
   return {
@@ -50,6 +67,11 @@ function rowToEntry(row) {
     note: note || '',
     archived: String(archived ?? '').toUpperCase() === 'TRUE',
     updated_at: updated_at || '',
+    gifts: String(gifts || '')
+      .split(',')
+      .map((g) => g.trim())
+      .filter(Boolean),
+    gift_details: gift_details || '',
     sync_status: 'synced'
   };
 }
@@ -70,6 +92,8 @@ function configToRows(config) {
     ['sides', JSON.stringify(config.sides || DEFAULT_CONFIG.sides)],
     ['cities_adaptive', JSON.stringify(config.cities_adaptive || [])],
     ['visible_fields', JSON.stringify(config.visible_fields || DEFAULT_CONFIG.visible_fields)],
+    ['gift_types', JSON.stringify(config.gift_types || DEFAULT_CONFIG.gift_types)],
+    ['voice_lang', config.voice_lang || ''],
     ['updated_at', config.updated_at || new Date().toISOString()]
   ];
 }
@@ -78,7 +102,7 @@ function rowsToConfig(rows) {
   const parsed = {};
   for (const [key, val] of rows) {
     if (!key || key === 'key') continue;
-    if (['quick_chips', 'honorifics', 'events', 'groups', 'sides', 'cities_adaptive', 'visible_fields'].includes(key)) {
+    if (['quick_chips', 'honorifics', 'events', 'groups', 'sides', 'cities_adaptive', 'visible_fields', 'gift_types'].includes(key)) {
       try {
         parsed[key] = JSON.parse(val);
       } catch {
@@ -139,8 +163,8 @@ export async function createWeddingSpreadsheet(accessToken, config) {
     body: JSON.stringify({
       valueInputOption: 'USER_ENTERED',
       data: [
-        { range: 'Ledger!A1:Q1', values: [LEDGER_HEADERS] },
-        { range: '_Config!A1:B16', values: configToRows(config) }
+        { range: `Ledger!A1:${COL}1`, values: [LEDGER_HEADERS] },
+        { range: '_Config!A1:B30', values: configToRows(config) }
       ]
     })
   });
@@ -197,7 +221,7 @@ export function openGooglePicker(accessToken) {
  * Reads both Ledger and _Config tabs from Google Sheets.
  */
 export async function fetchLedgerAndConfig(accessToken, spreadsheetId) {
-  const ranges = ['Ledger!A2:Q', '_Config!A2:B']
+  const ranges = [`Ledger!A2:${COL}`, '_Config!A2:B']
     .map((r) => `ranges=${encodeURIComponent(r)}`)
     .join('&');
 
@@ -206,7 +230,7 @@ export async function fetchLedgerAndConfig(accessToken, spreadsheetId) {
   });
 
   if (!res.ok) {
-    throw new Error(`Failed to fetch sheet data (${res.status})`);
+    throw await httpError('Failed to fetch sheet data', res);
   }
 
   const data = await res.json();
@@ -224,7 +248,7 @@ export async function fetchLedgerAndConfig(accessToken, spreadsheetId) {
  */
 export async function appendLedgerRow(accessToken, spreadsheetId, entry) {
   const res = await fetch(
-    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A:Q:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A:${COL}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     {
       method: 'POST',
       headers: {
@@ -235,7 +259,7 @@ export async function appendLedgerRow(accessToken, spreadsheetId, entry) {
     }
   );
   if (!res.ok) {
-    throw new Error(`Append failed (${res.status})`);
+    throw await httpError('Append failed', res);
   }
   return res.json();
 }
@@ -248,7 +272,7 @@ export async function updateLedgerRowById(accessToken, spreadsheetId, entry) {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   if (!idRes.ok) {
-    throw new Error(`Lookup failed (${idRes.status})`);
+    throw await httpError('Lookup failed', idRes);
   }
   const idData = await idRes.json();
   const colA = idData.values || [];
@@ -261,7 +285,7 @@ export async function updateLedgerRowById(accessToken, spreadsheetId, entry) {
 
   const sheetRowNumber = rowIndex + 1; // 1-indexed
   const updateRes = await fetch(
-    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A${sheetRowNumber}:Q${sheetRowNumber}?valueInputOption=USER_ENTERED`,
+    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A${sheetRowNumber}:${COL}${sheetRowNumber}?valueInputOption=USER_ENTERED`,
     {
       method: 'PUT',
       headers: {
@@ -272,7 +296,7 @@ export async function updateLedgerRowById(accessToken, spreadsheetId, entry) {
     }
   );
   if (!updateRes.ok) {
-    throw new Error(`Row update failed (${updateRes.status})`);
+    throw await httpError('Row update failed', updateRes);
   }
   return updateRes.json();
 }
@@ -283,7 +307,7 @@ export async function updateLedgerRowById(accessToken, spreadsheetId, entry) {
  */
 export async function ensureLedgerHeaders(accessToken, spreadsheetId) {
   const res = await fetch(
-    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A1:Q1?valueInputOption=USER_ENTERED`,
+    `${SHEETS_BASE}/${spreadsheetId}/values/Ledger!A1:${COL}1?valueInputOption=USER_ENTERED`,
     {
       method: 'PUT',
       headers: {
@@ -294,13 +318,13 @@ export async function ensureLedgerHeaders(accessToken, spreadsheetId) {
     }
   );
   if (!res.ok) {
-    throw new Error(`Header update failed (${res.status})`);
+    throw await httpError('Header update failed', res);
   }
 }
 
 export async function writeConfigTab(accessToken, spreadsheetId, config) {
   const res = await fetch(
-    `${SHEETS_BASE}/${spreadsheetId}/values/_Config!A1:B16?valueInputOption=USER_ENTERED`,
+    `${SHEETS_BASE}/${spreadsheetId}/values/_Config!A1:B30?valueInputOption=USER_ENTERED`,
     {
       method: 'PUT',
       headers: {
@@ -311,7 +335,7 @@ export async function writeConfigTab(accessToken, spreadsheetId, config) {
     }
   );
   if (!res.ok) {
-    throw new Error(`Config update failed (${res.status})`);
+    throw await httpError('Config update failed', res);
   }
   return res.json();
 }

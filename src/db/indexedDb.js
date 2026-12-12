@@ -166,10 +166,56 @@ export async function getPendingQueueCount() {
   return db.syncQueue.count();
 }
 
+/**
+ * Merges rows pulled from the Sheet into the device without clobbering local work:
+ * - entries with changes still waiting in the sync queue keep the local version;
+ * - otherwise the newer version wins (by updated_at), and new remote rows are added.
+ * Returns how many local rows changed.
+ */
 export async function upsertSyncedEntries(remoteEntries) {
-  if (!Array.isArray(remoteEntries) || remoteEntries.length === 0) return;
-  const cleaned = remoteEntries.map((e) => ({ ...e, sync_status: 'synced' }));
-  await db.entries.bulkPut(cleaned);
+  if (!Array.isArray(remoteEntries) || remoteEntries.length === 0) return 0;
+  const queued = new Set((await db.syncQueue.toArray()).map((q) => q.entryId));
+  const localById = new Map((await db.entries.toArray()).map((e) => [e.id, e]));
+  const toPut = [];
+  for (const remote of remoteEntries) {
+    if (queued.has(remote.id)) continue;
+    const local = localById.get(remote.id);
+    if (local && (local.updated_at || '') > (remote.updated_at || '')) continue;
+    const merged = { ...remote, sync_status: 'synced' };
+    if (local && JSON.stringify({ ...local, sync_status: 'synced' }) === JSON.stringify(merged)) continue;
+    toPut.push(merged);
+  }
+  if (toPut.length > 0) await db.entries.bulkPut(toPut);
+  return toPut.length;
+}
+
+/** Applies a config pulled from the Sheet unless a local change is still waiting to upload. */
+export async function mergeRemoteConfig(remoteConfig, { force = false } = {}) {
+  if (!remoteConfig || Object.keys(remoteConfig).length === 0) return null;
+  const pending = await db.syncQueue.where('action').equals('SYNC_CONFIG').count();
+  if (pending > 0 && !force) return null;
+  const local = await loadLocalConfig();
+  if (!force && (remoteConfig.updated_at || '') <= (local.updated_at || '')) return null;
+  const merged = {
+    ...local,
+    ...remoteConfig,
+    // device-specific values never come from the shared sheet
+    active_collector: local.active_collector,
+    envelope_prefix: local.envelope_prefix,
+    visible_fields: { ...local.visible_fields, ...(remoteConfig.visible_fields || {}) }
+  };
+  await db.config.put({ key: 'wedding_config', value: merged });
+  return merged;
+}
+
+/** The session (e.g. "Barat") this device is collecting for. '' = all sessions. Device-local. */
+export async function loadActiveSession() {
+  const row = await db.config.get('active_session');
+  return typeof row?.value === 'string' ? row.value : '';
+}
+
+export async function saveActiveSession(name) {
+  await db.config.put({ key: 'active_session', value: name || '' });
 }
 
 

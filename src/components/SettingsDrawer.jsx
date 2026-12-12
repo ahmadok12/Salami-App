@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Plus } from 'lucide-react';
-import { CURRENCY_PRESETS, buildWeddingTitle } from '../config/defaults.js';
+import { CURRENCY_PRESETS, buildWeddingTitle, VOICE_LANGUAGES, CURRENCY_VOICE_DEFAULT, DEFAULT_GIFT_TYPES } from '../config/defaults.js';
 
 function ChipEditor({ label, items, onChange, placeholder }) {
   const [draft, setDraft] = useState('');
@@ -237,7 +237,6 @@ export default function SettingsDrawer({ open, onClose, config, onSaveConfig, on
             <div className="space-y-2 pt-1">
               {[
                 { key: 'group', label: 'Group / Relation' },
-                { key: 'event', label: 'Event (Mehndi / Barat / Walima)' },
                 { key: 'side', label: 'Side (Groom / Bride)' },
                 { key: 'city', label: 'City' },
                 { key: 'note', label: 'Note' }
@@ -318,11 +317,36 @@ export default function SettingsDrawer({ open, onClose, config, onSaveConfig, on
           />
 
           <ChipEditor
-            label="Events"
+            label="Sessions (Mehndi, Barat, Walima…)"
             items={draft.events}
             onChange={(events) => setDraft({ ...draft, events })}
-            placeholder="Add event (e.g. Dholki, Nikkah)"
+            placeholder="Add session (e.g. Dholki, Nikkah)"
           />
+
+          <ChipEditor
+            label="Gift Types (non-cash)"
+            items={Array.isArray(draft.gift_types) ? draft.gift_types : DEFAULT_GIFT_TYPES}
+            onChange={(gift_types) => setDraft({ ...draft, gift_types })}
+            placeholder="Add gift type (e.g. Cake, Mithai)"
+          />
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-neutral-500">Voice Input Language</label>
+            <select
+              value={draft.voice_lang || ''}
+              onChange={(e) => setDraft({ ...draft, voice_lang: e.target.value })}
+              className="w-full rounded-2xl bg-[#F6F6F6] px-3.5 py-3 text-sm font-semibold outline-none focus:ring-2 focus:ring-[#111111]"
+            >
+              <option value="">
+                Auto ({VOICE_LANGUAGES.find((v) => v.code === CURRENCY_VOICE_DEFAULT[draft.currency])?.label || 'English'})
+              </option>
+              {VOICE_LANGUAGES.map((v) => (
+                <option key={v.code} value={v.code}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <ChipEditor
             label="Groups / Relations"

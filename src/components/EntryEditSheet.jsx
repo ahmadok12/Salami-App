@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { X, Archive, ArchiveRestore, Check } from 'lucide-react';
 import { formatCurrency } from '../config/defaults.js';
+import GiftPicker from './GiftPicker.jsx';
 
 /**
  * Bottom sheet for editing a saved ledger entry, plus Archive / Restore.
  * Archiving is a soft delete: the row stays on the device and in the Google Sheet
  * (archived = TRUE) but is excluded from the ledger, totals and cash count.
  */
-export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose, onSave, onToggleArchive }) {
+export default function EntryEditSheet({ entry, config, sessions = [], nextEnvelopeNo, onClose, onSave, onToggleArchive }) {
   const [form, setForm] = useState(null);
 
   useEffect(() => {
@@ -24,7 +25,9 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
       group: entry.group || '',
       side: entry.side || '',
       city: entry.city || '',
-      note: entry.note || ''
+      note: entry.note || '',
+      gifts: Array.isArray(entry.gifts) ? entry.gifts : [],
+      gift_details: entry.gift_details || ''
     });
   }, [entry?.id]);
 
@@ -37,7 +40,8 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
 
   const nameMissing = !form.guest_name.trim();
   const cashNeedsAmount = form.mode === 'Cash' && numericAmount <= 0;
-  const canSave = !nameMissing && !cashNeedsAmount;
+  const giftMissing = form.mode === 'Gift' && form.gifts.length === 0 && !form.gift_details.trim();
+  const canSave = !nameMissing && !cashNeedsAmount && !giftMissing;
 
   const switchMode = (m) => {
     setForm((f) => ({
@@ -48,8 +52,8 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
   };
 
   // Shows a chip row if the field is turned on in settings OR this entry already has a value.
-  const chipRow = (label, key, options) => {
-    if (!vf[key] && !entry[key]) return null;
+  const chipRow = (label, key, options, always = false) => {
+    if (!always && !vf[key] && !entry[key]) return null;
     const list = Array.from(new Set([...(options || []), ...(entry[key] ? [entry[key]] : [])]));
     return (
       <div className="space-y-1.5">
@@ -121,8 +125,8 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 rounded-full bg-[#F6F6F6] p-1">
-            {['Cash', 'Envelope'].map((m) => (
+          <div className="grid grid-cols-3 gap-1 rounded-full bg-[#F6F6F6] p-1">
+            {['Cash', 'Envelope', 'Gift'].map((m) => (
               <button
                 key={m}
                 type="button"
@@ -131,11 +135,12 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
                   form.mode === m ? 'bg-[#111111] text-white shadow-sm' : 'text-neutral-500'
                 }`}
               >
-                {m === 'Cash' ? '💵 Cash' : '✉️ Envelope'}
+                {m === 'Cash' ? '💵 Cash' : m === 'Envelope' ? '✉️ Envelope' : '🎁 Gift'}
               </button>
             ))}
           </div>
 
+          {form.mode !== 'Gift' && (
           <div className={`grid gap-3 ${form.mode === 'Envelope' ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-neutral-400">
@@ -162,14 +167,23 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
               </div>
             )}
           </div>
-          {numericAmount > 0 && String(numericAmount) !== String(entry.amount ?? '') && (
+          )}
+          {form.mode !== 'Gift' && numericAmount > 0 && String(numericAmount) !== String(entry.amount ?? '') && (
             <p className="-mt-2 text-[11px] font-medium text-neutral-400">
               New amount {formatCurrency(numericAmount, entry.currency || config.currency)} — note count will be
               recalculated.
             </p>
           )}
 
-          {chipRow('Event', 'event', config.events)}
+          <GiftPicker
+            giftTypes={config.gift_types}
+            gifts={form.gifts}
+            details={form.gift_details}
+            required={form.mode === 'Gift'}
+            onChange={({ gifts, details }) => setForm((f) => ({ ...f, gifts, gift_details: details }))}
+          />
+
+          {chipRow('Session', 'event', sessions, true)}
           {chipRow('Group / Relation', 'group', config.groups)}
           {chipRow('Side', 'side', config.sides)}
 
@@ -212,7 +226,11 @@ export default function EntryEditSheet({ entry, config, nextEnvelopeNo, onClose,
         </div>
         {!canSave && (
           <p className="mt-2 text-center text-[11px] font-semibold text-amber-700">
-            {nameMissing ? 'Guest name is required.' : 'Cash entries need an amount.'}
+            {nameMissing
+              ? 'Guest name is required.'
+              : giftMissing
+              ? 'Pick a gift or add details.'
+              : 'Cash entries need an amount.'}
           </p>
         )}
       </div>

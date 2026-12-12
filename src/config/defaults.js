@@ -17,8 +17,31 @@ export const LEDGER_HEADERS = [
   'city',
   'note',
   'archived',
-  'updated_at'
+  'updated_at',
+  'gifts',
+  'gift_details'
 ];
+
+// Last Ledger column letter (A..Z) derived from the header count
+export const LEDGER_LAST_COL = String.fromCharCode(64 + LEDGER_HEADERS.length);
+
+export const DEFAULT_GIFT_TYPES = ['Sweets', 'Bouquet', 'Dry Fruit', 'Gift Box', 'Clothes', 'Jewellery', 'Other'];
+
+// Speech-recognition languages offered in Settings
+export const VOICE_LANGUAGES = [
+  { code: 'en-PK', label: 'English (Pakistan)' },
+  { code: 'ur-PK', label: 'Urdu' },
+  { code: 'en-IN', label: 'English (India)' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'ar-SA', label: 'Arabic (Saudi)' },
+  { code: 'ar-AE', label: 'Arabic (UAE)' },
+  { code: 'en-GB', label: 'English (UK)' },
+  { code: 'en-US', label: 'English (US)' }
+];
+
+export const CURRENCY_VOICE_DEFAULT = {
+  PKR: 'en-PK', INR: 'en-IN', SAR: 'ar-SA', AED: 'ar-AE', GBP: 'en-GB', USD: 'en-US'
+};
 
 export const CURRENCY_PRESETS = {
   PKR: {
@@ -103,6 +126,8 @@ export const DEFAULT_CONFIG = {
   events: ['Mehndi', 'Barat', 'Walima'],
   groups: ['Dadhaal', 'Nanhaal', 'Neighbors', 'Office', 'Friends', 'Village'],
   sides: ['Groom Side', 'Bride Side'],
+  gift_types: ['Sweets', 'Bouquet', 'Dry Fruit', 'Gift Box', 'Clothes', 'Jewellery', 'Other'],
+  voice_lang: '',
   cities_adaptive: ['Lahore', 'Islamabad', 'Karachi', 'Faisalabad'],
   visible_fields: {
     group: false,
