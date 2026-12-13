@@ -165,6 +165,15 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), onUndo ? 6000 : 4000);
   };
 
+  // Message left by an automatic reload (e.g. after an app update)
+  useEffect(() => {
+    const msg = sessionStorage.getItem('salami_toast_after_reload');
+    if (msg) {
+      sessionStorage.removeItem('salami_toast_after_reload');
+      showToast(msg);
+    }
+  }, []);
+
   // Archived entries stay on the device + Sheet but drop out of every working view and total
   const activeEntries = useMemo(() => entries.filter((e) => !e.archived), [entries]);
   const archivedEntries = useMemo(() => entries.filter((e) => e.archived), [entries]);
@@ -775,8 +784,20 @@ export default function App() {
       const fileName = buildPdfFileName(config.wedding_title, sessionLabel);
       const { pages } = await saveReportAsPdf(fileName);
       showToast(`PDF saved to Downloads — ${pages} page${pages === 1 ? "" : "s"}`);
+      sessionStorage.removeItem('salami_reloaded_for_update');
     } catch (err) {
       console.error(err);
+      // After an app update the old page asks for PDF files that no longer exist — reload once to get the new version
+      const staleApp = /dynamically imported module|Importing a module script failed|error loading dynamically|Failed to fetch/i.test(
+        String(err?.message || '')
+      );
+      if (staleApp && !sessionStorage.getItem('salami_reloaded_for_update')) {
+        sessionStorage.setItem('salami_reloaded_for_update', '1');
+        sessionStorage.setItem('salami_toast_after_reload', 'App updated — tap Save PDF again');
+        showToast('Updating app…');
+        setTimeout(() => window.location.reload(), 600);
+        return;
+      }
       showToast(`PDF failed: ${err.message || 'try Print / PDF instead'}`);
     } finally {
       setSavingPdf(false);
