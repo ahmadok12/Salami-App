@@ -772,8 +772,7 @@ export default function App() {
     if (savingPdf) return;
     setSavingPdf(true);
     try {
-      const label = summaryCollector !== 'All' ? `${sessionLabel} ${summaryCollector}` : sessionLabel;
-      const fileName = buildPdfFileName(config.wedding_title, label);
+      const fileName = buildPdfFileName(config.wedding_title, sessionLabel);
       const { pages } = await saveReportAsPdf(fileName);
       showToast(`PDF saved to Downloads — ${pages} page${pages === 1 ? "" : "s"}`);
     } catch (err) {

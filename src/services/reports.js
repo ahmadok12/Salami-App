@@ -45,7 +45,7 @@ export function buildSummaryText({ config, sessionLabel, stats, collector }) {
   const date = new Date().toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
   const lines = [
     `*${config.wedding_title || 'Wedding Salami'}*`,
-    `${sessionLabel}${collector && collector !== 'All' ? ` • ${collector}` : ''} • ${date}`,
+    `${sessionLabel} • ${date}`,
     '',
     `💰 Total cash: *${formatCurrency(stats.totalAmount, config.currency)}*`,
     `👥 Guests: ${stats.guestCount}${stats.entryCount !== stats.guestCount ? ` (${stats.entryCount} entries)` : ''}`

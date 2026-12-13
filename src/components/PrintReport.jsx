@@ -21,8 +21,7 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
         <div>
           <h1>{config.wedding_title || 'Wedding Salami'}</h1>
           <p>
-            {sessionLabel}
-            {collector && collector !== 'All' ? ` • Collected by ${collector}` : ''} • Printed{' '}
+            {sessionLabel} • Printed{' '}
             {new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
           </p>
         </div>
@@ -115,7 +114,6 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
             <th>Guest</th>
             {showSession && <th>Session</th>}
             <th>Given</th>
-            <th>Collector</th>
           </tr>
         </thead>
         <tbody>
@@ -129,12 +127,11 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
               </td>
               {showSession && <td>{e.event || '—'}</td>}
               <td>{describeEntry(e)}</td>
-              <td>{e.collected_by}</td>
             </tr>
           ))}
           {rows.length === 0 && (
             <tr>
-              <td colSpan={showSession ? 6 : 5} className="pr-empty">No guests recorded yet</td>
+              <td colSpan={showSession ? 5 : 4} className="pr-empty">No guests recorded yet</td>
             </tr>
           )}
         </tbody>
