@@ -49,18 +49,19 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
         </div>
       </section>
 
+      {/* Always render both tables so every session's report has the same layout */}
       <div className="pr-cols">
-        {notes.length > 0 && (
-          <table>
-            <thead>
-              <tr>
-                <th>Note</th>
-                <th>Count</th>
-                <th className="r">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {notes.map((d) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Note</th>
+              <th>Count</th>
+              <th className="r">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {notes.length > 0 ? (
+              notes.map((d) => (
                 <tr key={d}>
                   <td>
                     {preset.symbol} {d.toLocaleString()}
@@ -68,34 +69,41 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
                   <td>× {stats.denomCounts[d]}</td>
                   <td className="r">{(d * stats.denomCounts[d]).toLocaleString()}</td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {(gifts.length > 0 || Object.keys(stats.otherCurrencies || {}).length > 0) && (
-          <table>
-            <thead>
+              ))
+            ) : (
               <tr>
-                <th>Gifts &amp; other currencies</th>
-                <th className="r">Qty / Total</th>
+                <td colSpan={3} className="pr-empty">No cash notes recorded</td>
               </tr>
-            </thead>
-            <tbody>
-              {gifts.map(([g, n]) => (
-                <tr key={g}>
-                  <td>{g}</td>
-                  <td className="r">× {n}</td>
-                </tr>
-              ))}
-              {Object.entries(stats.otherCurrencies || {}).map(([code, total]) => (
-                <tr key={code}>
-                  <td>{code}</td>
-                  <td className="r">{formatCurrency(total, code)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+            )}
+          </tbody>
+        </table>
+        <table>
+          <thead>
+            <tr>
+              <th>Gifts &amp; other currencies</th>
+              <th className="r">Qty / Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {gifts.map(([g, n]) => (
+              <tr key={g}>
+                <td>{g}</td>
+                <td className="r">× {n}</td>
+              </tr>
+            ))}
+            {Object.entries(stats.otherCurrencies || {}).map(([code, total]) => (
+              <tr key={code}>
+                <td>{code}</td>
+                <td className="r">{formatCurrency(total, code)}</td>
+              </tr>
+            ))}
+            {gifts.length === 0 && Object.keys(stats.otherCurrencies || {}).length === 0 && (
+              <tr>
+                <td colSpan={2} className="pr-empty">No gifts or other currencies</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
 
       <h2>Guest list ({rows.length})</h2>
@@ -124,6 +132,11 @@ export default function PrintReport({ config, sessionLabel, collector, stats, en
               <td>{e.collected_by}</td>
             </tr>
           ))}
+          {rows.length === 0 && (
+            <tr>
+              <td colSpan={showSession ? 6 : 5} className="pr-empty">No guests recorded yet</td>
+            </tr>
+          )}
         </tbody>
       </table>
       <p className="pr-foot">Recorded with Salami — offline-first wedding salami ledger</p>

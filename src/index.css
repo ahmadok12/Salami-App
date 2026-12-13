@@ -138,6 +138,11 @@
 .report-doc small {
   color: #777;
 }
+.report-doc .pr-empty {
+  color: #999;
+  font-style: italic;
+  text-align: center;
+}
 .report-doc .pr-list tr {
   break-inside: avoid;
 }
